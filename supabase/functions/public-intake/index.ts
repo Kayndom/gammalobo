@@ -1,12 +1,22 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": Deno.env.get("PUBLIC_APP_ORIGIN") ?? "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-  "Cache-Control": "no-store",
-  "Content-Type": "application/json",
-};
+// Configure PUBLIC_APP_ORIGIN as a comma-separated list of exact trusted
+// frontend origins (for example, the production URL and a staging URL).
+// There is deliberately no wildcard fallback.
+const allowedOrigins = (Deno.env.get("PUBLIC_APP_ORIGIN") ?? "")
+  .split(",").map((value) => value.trim()).filter(Boolean);
+
+function corsHeaders(origin: string) {
+  return {
+    "Access-Control-Allow-Origin": origin,
+    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
+    "Access-Control-Max-Age": "600",
+    "Cache-Control": "no-store",
+    "Content-Type": "application/json",
+    "Vary": "Origin",
+  };
+}
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
 const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -16,8 +26,8 @@ const db = createClient(supabaseUrl, serviceKey, {
   auth: { persistSession: false, autoRefreshToken: false },
 });
 
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: corsHeaders });
+const json = (body: unknown, status = 200, headers: HeadersInit = {}) =>
+  new Response(JSON.stringify(body), { status, headers });
 const fail = (message: string, status = 400) => json({ error: message }, status);
 const validToken = (value: unknown): value is string =>
   typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
@@ -62,13 +72,21 @@ async function findApplicant(input: Record<string, unknown>) {
 }
 
 Deno.serve(async (req) => {
-  if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
-  if (req.method !== "POST") return fail("Method not allowed", 405);
+  const origin = req.headers.get("origin");
+  if (!allowedOrigins.length) return new Response("Public intake origin is not configured.", { status: 503 });
+  if (!origin || !allowedOrigins.includes(origin)) return new Response("Origin not allowed.", { status: 403 });
+  const headers = corsHeaders(origin);
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers });
+  if (req.method !== "POST") return json({ error: "Method not allowed" }, 405, headers);
+  const contentLength = Number(req.headers.get("content-length") ?? "0");
+  if (contentLength > 32_768) return json({ error: "Request too large." }, 413, headers);
   try {
-    const body = await req.json();
+    const rawBody = await req.text();
+    if (rawBody.length > 32_768) return json({ error: "Request too large." }, 413, headers);
+    const body = JSON.parse(rawBody);
     const action = clean(body?.action, 40);
     const token = body?.token;
-    if (!validToken(token)) return fail("Invalid or expired invitation link.", 404);
+    if (!validToken(token)) return json({ error: "Invalid or expired invitation link." }, 404, headers);
 
     if (action === "application.load") {
       const [{ data: app, error }, settings] = await Promise.all([
@@ -79,7 +97,7 @@ Deno.serve(async (req) => {
       ]);
       if (error) throw error;
       if (!app || app.status !== "pending_loanee") return fail("Invalid, expired or already-used application link.", 404);
-      return json({ application: app, settings });
+      return json({ application: app, settings }, 200, headers);
     }
 
     if (action === "application.detect") {
@@ -88,7 +106,7 @@ Deno.serve(async (req) => {
       if (error) throw error;
       if (!app || app.status !== "pending_loanee") return fail("Invalid or expired application link.", 404);
       const applicant = await findApplicant(body.identifiers ?? {});
-      if (!applicant) return json({ applicant: null, previousGuarantor: null });
+      if (!applicant) return json({ applicant: null, previousGuarantor: null }, 200, headers);
       const { data: lastApp, error: lastError } = await db.from("applications")
         .select("guarantors(id,full_name,phone,email,relationship)")
         .eq("applicant_id", applicant.id).order("created_at", { ascending: false }).limit(1).maybeSingle();
@@ -108,7 +126,7 @@ Deno.serve(async (req) => {
       // identity details to an unauthenticated caller. The form already has
       // the identifiers the applicant supplied and will ask them to review
       // and re-enter the remaining details.
-      return json({ applicant: { id: applicant.id }, previousGuarantor });
+      return json({ applicant: { id: applicant.id }, previousGuarantor }, 200, headers);
     }
 
     if (action === "application.submit") {
@@ -168,7 +186,7 @@ Deno.serve(async (req) => {
         keep_guarantor: keep, is_returning_loanee: Boolean(existing),
       }).eq("id", app.id).eq("status", "pending_loanee");
       if (update.error) throw update.error;
-      return json({ submitted: true });
+      return json({ submitted: true }, 200, headers);
     }
 
     if (action === "guarantor.load") {
@@ -186,7 +204,7 @@ Deno.serve(async (req) => {
       const app = consent ?? regular;
       const consentOnly = Boolean(consent);
       if (!app || app.status !== "pending_guarantor") return fail("Invalid, expired or already-used guarantor link.", 404);
-      return json({ application: app, settings, consentOnly });
+      return json({ application: app, settings, consentOnly }, 200, headers);
     }
 
     if (action === "guarantor.submit" || action === "guarantor.consent") {
@@ -216,11 +234,11 @@ Deno.serve(async (req) => {
       return json({ submitted: true });
     }
 
-    return fail("Unknown action.", 400);
+    return json({ error: "Unknown action." }, 400, headers);
   } catch (error) {
     // Do not return database details or personal information to public callers.
     const message = error instanceof Error && /match multiple|do not agree|verify|provide|required/i.test(error.message)
       ? error.message : "We could not process this request. Please check the link and try again.";
-    return fail(message, 400);
+    return json({ error: message }, 400, headers);
   }
 });
