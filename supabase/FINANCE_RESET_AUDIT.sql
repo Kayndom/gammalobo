@@ -1,4 +1,4 @@
--- Focused read-only audit for gammalobo Finance, rollovers and reset dependencies.
+-- Focused read-only audit for REGNUM Finance, rollovers and reset dependencies.
 -- No customer rows are selected and no data or permissions are changed.
 select jsonb_pretty(jsonb_build_object(
  'tables', (
