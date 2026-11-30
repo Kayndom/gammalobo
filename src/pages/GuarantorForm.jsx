@@ -50,37 +50,39 @@ export default function GuarantorForm() {
   async function handleConsentSubmit() {
     setSubmitting(true)
     setError('')
-    const { data, error: requestError } = await supabase.functions.invoke('public-intake', {
-      body: { action: 'guarantor.consent', token },
-    })
-    if (requestError || data?.error) throw new Error(data?.error || requestError?.message)
+    try {
+      const { data, error: requestError } = await supabase.functions.invoke('public-intake', {
+        body: { action: 'guarantor.consent', token },
+      })
+      if (requestError || data?.error) throw new Error(data?.error || requestError?.message)
       setSubmitted(true)
     } catch (err) {
-      setError('Something went wrong. Please try again.')
+      setError(err.message || 'Something went wrong. Please try again.')
+    } finally {
+      setSubmitting(false)
     }
-    setSubmitting(false)
   }
 
   async function handleSubmit() {
     setSubmitting(true)
     setError('')
-
     if (!form.bvn && !form.nin) {
       setError('Please provide at least your BVN or NIN.')
       setSubmitting(false)
       return
     }
-
-    const { data, error: requestError } = await supabase.functions.invoke('public-intake', {
-      body: { action: 'guarantor.submit', token, form },
-    })
-    if (requestError || data?.error) throw new Error(data?.error || requestError?.message)
+    try {
+      const { data, error: requestError } = await supabase.functions.invoke('public-intake', {
+        body: { action: 'guarantor.submit', token, form },
+      })
+      if (requestError || data?.error) throw new Error(data?.error || requestError?.message)
       setSubmitted(true)
     } catch (err) {
-      setError('Something went wrong. Please try again.')
+      setError(err.message || 'Something went wrong. Please try again.')
       console.error(err)
+    } finally {
+      setSubmitting(false)
     }
-    setSubmitting(false)
   }
 
   const displayRate = applicationData?.custom_interest_rate ?? settings?.standard_interest_rate ?? 18
