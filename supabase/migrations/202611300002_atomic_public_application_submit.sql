@@ -82,18 +82,18 @@ begin
       raise exception 'The details entered do not agree with the existing record.';
     end if;
 
-    update public.applicants
+    update public.applicants a
     set full_name = v_full_name,
         phone = v_phone,
-        email = v_email,
-        address = nullif(btrim(p_form->>'address'), ''),
-        occupation = nullif(btrim(p_form->>'occupation'), ''),
-        bvn = v_bvn,
-        nin = v_nin,
-        bank_name = nullif(btrim(p_form->>'bank_name'), ''),
-        account_number = nullif(btrim(p_form->>'account_number'), ''),
-        account_name = nullif(btrim(p_form->>'account_name'), '')
-    where id = v_applicant_id;
+        email = coalesce(v_email, a.email),
+        address = coalesce(nullif(btrim(p_form->>'address'), ''), a.address),
+        occupation = coalesce(nullif(btrim(p_form->>'occupation'), ''), a.occupation),
+        bvn = coalesce(v_bvn, a.bvn),
+        nin = coalesce(v_nin, a.nin),
+        bank_name = coalesce(nullif(btrim(p_form->>'bank_name'), ''), a.bank_name),
+        account_number = coalesce(nullif(btrim(p_form->>'account_number'), ''), a.account_number),
+        account_name = coalesce(nullif(btrim(p_form->>'account_name'), ''), a.account_name)
+    where a.id = v_applicant_id;
   else
     insert into public.applicants (
       full_name, phone, email, address, occupation, bvn, nin,
@@ -131,13 +131,14 @@ begin
     end if;
 
     insert into public.guarantors (
-      applicant_id, full_name, phone, email, relationship
+      applicant_id, full_name, phone, email, relationship, submitted_at
     ) values (
       v_applicant_id,
       btrim(p_guarantor->>'full_name'),
       btrim(p_guarantor->>'phone'),
       lower(nullif(btrim(p_guarantor->>'email'), '')),
-      ''
+      '',
+      null
     )
     returning id into v_guarantor_id;
     v_guarantor_token := gen_random_uuid();
