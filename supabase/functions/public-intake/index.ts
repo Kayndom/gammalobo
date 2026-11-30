@@ -174,7 +174,7 @@ Deno.serve(async (req) => {
           "id,status,loan_amount_requested,custom_interest_rate,custom_duration_days,applicants(full_name,phone),guarantors(id)",
         ).eq("guarantor_consent_token", token).maybeSingle(),
         db.from("applications").select(
-          "id,status,loan_amount_requested,custom_interest_rate,custom_duration_days,applicants(full_name,phone),guarantors(id,full_name,phone,email,address,occupation,bvn,nin,relationship)",
+          "id,status,loan_amount_requested,custom_interest_rate,custom_duration_days,applicants(full_name,phone),guarantors(id)",
         ).eq("guarantor_token", token).maybeSingle(),
         getSettings(),
       ]);
@@ -188,29 +188,22 @@ Deno.serve(async (req) => {
 
     if (action === "guarantor.submit" || action === "guarantor.consent") {
       const isConsent = action === "guarantor.consent";
-      const tokenColumn = isConsent ? "guarantor_consent_token" : "guarantor_token";
-      const { data: app, error } = await db.from("applications")
-        .select("id,status,guarantor_id").eq(tokenColumn, token).maybeSingle();
-      if (error) throw error;
-      if (!app || app.status !== "pending_guarantor") return fail("Invalid or already-used guarantor link.", 404, headers);
-      if (isConsent) {
-        const { error: updateError } = await db.from("applications").update({ status: "pending_review" })
-          .eq("id", app.id).eq("status", "pending_guarantor");
-        if (updateError) throw updateError;
-      } else {
-        const form = body.form ?? {};
-        if (!clean(form.bvn, 40) && !clean(form.nin, 40)) return fail("Please provide at least your BVN or NIN.", 400, headers);
-        const { error: gError } = await db.from("guarantors").update({
-          address: clean(form.address, 500), occupation: clean(form.occupation, 160),
-          bvn: clean(form.bvn, 40), nin: clean(form.nin, 40),
-          relationship: clean(form.relationship, 120), submitted_at: new Date().toISOString(),
-        }).eq("id", app.guarantor_id);
-        if (gError) throw gError;
-        const { error: updateError } = await db.from("applications").update({ status: "pending_review" })
-          .eq("id", app.id).eq("status", "pending_guarantor");
-        if (updateError) throw updateError;
+      const form = body.form ?? {};
+      if (!isConsent && (typeof form !== "object" || Array.isArray(form))) {
+        return fail("Guarantor details are required.", 400, headers);
       }
-      return json({ submitted: true }, 200, headers);
+      if (!isConsent && !clean(form.bvn, 40) && !clean(form.nin, 40)) {
+        return fail("Please provide at least your BVN or NIN.", 400, headers);
+      }
+
+      // Guarantor details and application status change in one transaction.
+      const { data, error } = await db.rpc("submit_public_guarantor", {
+        p_token: token,
+        p_form: isConsent ? {} : form,
+        p_consent_only: isConsent,
+      });
+      if (error) throw error;
+      return json(data ?? { submitted: true }, 200, headers);
     }
 
     return json({ error: "Unknown action." }, 400, headers);
