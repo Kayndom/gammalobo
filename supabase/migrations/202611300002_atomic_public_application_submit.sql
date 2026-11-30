@@ -82,18 +82,11 @@ begin
       raise exception 'The details entered do not agree with the existing record.';
     end if;
 
-    update public.applicants a
-    set full_name = v_full_name,
-        phone = v_phone,
-        email = coalesce(v_email, a.email),
-        address = coalesce(nullif(btrim(p_form->>'address'), ''), a.address),
-        occupation = coalesce(nullif(btrim(p_form->>'occupation'), ''), a.occupation),
-        bvn = coalesce(v_bvn, a.bvn),
-        nin = coalesce(v_nin, a.nin),
-        bank_name = coalesce(nullif(btrim(p_form->>'bank_name'), ''), a.bank_name),
-        account_number = coalesce(nullif(btrim(p_form->>'account_number'), ''), a.account_number),
-        account_name = coalesce(nullif(btrim(p_form->>'account_name'), ''), a.account_name)
-    where a.id = v_applicant_id;
+    -- Do not overwrite an existing customer's stored identity, contact or
+    -- banking details from an unauthenticated public invitation form.
+    -- The submitted values are used only to match the record; the saved
+    -- profile remains under administrator control.
+
   else
     insert into public.applicants (
       full_name, phone, email, address, occupation, bvn, nin,
