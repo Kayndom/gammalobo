@@ -1,6 +1,6 @@
-# gammalobo fresh-start and deployment guide
+# REGNUM fresh-start and deployment reference
 
-This guide applies only to `Kayndom/gammalobo` on `feature/finance-investors-reset`.
+This document records the historical fresh-start implementation now maintained in `Kayndom/regnum-management-system` on `main`. It is retained for reference only. Do not rerun the destructive reset script or replay migrations against production as part of rebranding; verify the current database state and take a fresh backup before any future data-reset operation.
 
 ## What the current changes do
 
