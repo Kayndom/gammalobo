@@ -2,6 +2,21 @@ import { useState, useEffect } from 'react'
 import MainLayout from '../layouts/MainLayout'
 import { supabase } from '../lib/supabase'
 
+function getRecordedPaymentCycle(loan, instalment) {
+  const explicitCycle = Number(instalment.rollover_number || 0)
+  if (explicitCycle > 0) return explicitCycle
+  const logs = loan.loan_logs || []
+  const matchingLogs = logs.filter(log =>
+    log.activity_type === 'payment' &&
+    Math.abs(Number(log.amount || 0) - Number(instalment.amount_paid || 0)) < 0.02
+  )
+  if (!matchingLogs.length) return null
+  const cycles = [...new Set(matchingLogs.map(log =>
+    logs.filter(event => event.activity_type === 'rollover' && new Date(event.created_at) < new Date(log.created_at)).length
+  ))]
+  return cycles.length === 1 ? cycles[0] : null
+}
+
 export default function Loanees() {
   const [loanees, setLoanees] = useState([])
   const [loading, setLoading] = useState(true)
@@ -26,7 +41,7 @@ export default function Loanees() {
   async function fetchLoanHistory(applicantId) {
     const { data } = await supabase
       .from('loans')
-      .select('*, instalments(*)')
+      .select('*, instalments(*), loan_logs(amount,activity_type,created_at)')
       .eq('applicant_id', applicantId)
       .order('created_at', { ascending: false })
     if (data) setLoans(data)
@@ -60,17 +75,17 @@ export default function Loanees() {
           <p className="text-gray-500 text-sm">All registered borrowers</p>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] gap-5 lg:gap-6">
 
-          <div className="bg-white rounded-xl shadow-sm overflow-hidden">
-            <div className="p-4 border-b">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+            <div className="p-4 sm:p-5 border-b border-slate-200">
               <h2 className="text-sm font-semibold text-gray-700 mb-3">All Loanees</h2>
               <input
                 type="text"
                 placeholder="Search by name or phone..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-500"
               />
             </div>
             {loading ? (
@@ -83,10 +98,12 @@ export default function Loanees() {
                   l.full_name.toLowerCase().includes(search.toLowerCase()) ||
                   l.phone.includes(search)
                 ).map(loanee => (
-                  <div
+                  <button
+                    type="button"
                     key={loanee.id}
                     onClick={() => handleSelect(loanee)}
-                    className={`p-4 cursor-pointer hover:bg-gray-50 transition ${selected?.id === loanee.id ? 'bg-blue-50' : ''}`}
+                    aria-pressed={selected?.id === loanee.id}
+                    className={`w-full text-left p-4 cursor-pointer hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-slate-500 transition ${selected?.id === loanee.id ? 'bg-slate-100' : ''}`}
                   >
                     <div className="flex justify-between items-start">
                       <div>
@@ -100,21 +117,21 @@ export default function Loanees() {
                         })}
                       </p>
                     </div>
-                  </div>
+                  </button>
                 ))}
               </div>
             )}
           </div>
 
           {selected && (
-            <div className="bg-white rounded-xl shadow-sm p-6 space-y-6">
+            <div className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-5" onClick={() => { setSelected(null); setLoans([]) }}>
+              <section role="dialog" aria-modal="true" aria-label="Borrower details" onClick={e => e.stopPropagation()} className="bg-white w-full sm:max-w-3xl rounded-t-2xl sm:rounded-xl shadow-2xl overflow-y-auto p-5 sm:p-7 space-y-6" style={{ maxHeight: '94dvh' }}>
+                <div className="sticky top-0 z-10 -mx-5 -mt-5 sm:-mx-7 sm:-mt-7 px-5 sm:px-7 py-4 mb-1 bg-white/95 backdrop-blur border-b border-slate-200 flex items-center justify-between gap-3">
+                  <div className="min-w-0"><p className="text-[10px] uppercase tracking-wider font-semibold text-slate-500">Borrower profile</p><h2 className="font-bold text-slate-900 text-lg truncate">{selected.full_name}</h2><p className="text-xs text-slate-500 truncate">{selected.occupation}</p></div>
+                  <button type="button" onClick={() => { setSelected(null); setLoans([]) }} className="w-9 h-9 shrink-0 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50" aria-label="Close borrower details">×</button>
+                </div>
 
-              <div>
-                <h2 className="font-bold text-gray-800 text-lg">{selected.full_name}</h2>
-                <p className="text-xs text-gray-500 mt-0.5">{selected.occupation}</p>
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="bg-gray-50 rounded-lg p-3">
                   <p className="text-xs text-gray-500">Phone</p>
                   <p className="font-medium text-gray-800 text-sm">{selected.phone}</p>
@@ -123,7 +140,7 @@ export default function Loanees() {
                   <p className="text-xs text-gray-500">Email</p>
                   <p className="font-medium text-gray-800 text-sm">{selected.email || 'N/A'}</p>
                 </div>
-                <div className="bg-gray-50 rounded-lg p-3 col-span-2">
+                <div className="bg-slate-50 rounded-lg p-3 sm:col-span-2">
                   <p className="text-xs text-gray-500">Address</p>
                   <p className="font-medium text-gray-800 text-sm">{selected.address}</p>
                 </div>
@@ -145,28 +162,26 @@ export default function Loanees() {
                 </div>
               </div>
 
-              {loans.length > 0 && (
-                <div className="grid grid-cols-3 gap-3">
-                  <div className="bg-gray-50 rounded-lg p-3 text-center">
-                    <p className="text-xs text-gray-500">Total Borrowed</p>
-                    <p className="font-bold text-gray-800 text-sm">
-                      ₦{loans.reduce((sum, l) => sum + Number(l.principal), 0).toLocaleString()}
-                    </p>
-                  </div>
-                  <div className="bg-gray-50 rounded-lg p-3 text-center">
-                    <p className="text-xs text-gray-500">Total Repaid</p>
-                    <p className="font-bold text-green-600 text-sm">
-                      ₦{loans.reduce((sum, l) => sum + Number(l.amount_paid), 0).toLocaleString()}
-                    </p>
-                  </div>
-                  <div className="bg-gray-50 rounded-lg p-3 text-center">
-  <p className="text-xs text-gray-500">Outstanding</p>
-  <p className="font-bold text-red-600 text-sm">
-    ₦{loans.filter(l => ['active', 'overdue'].includes(l.status)).reduce((sum, l) => sum + Number(l.outstanding_balance), 0).toLocaleString()}
-  </p>
-</div>
+              {loans.length > 0 && (() => {
+                const originalCashDisbursed = loans.reduce((sum, loan) => {
+                  const firstDisbursement = (loan.loan_logs || []).filter(log => log.activity_type === 'disbursement').sort((a,b) => new Date(a.created_at)-new Date(b.created_at))[0]
+                  return sum + Number(firstDisbursement?.amount || (Number(loan.rollover_count || 0) === 0 ? loan.principal : 0))
+                }, 0)
+                const lifetimeRepayments = loans.reduce((sum, loan) => sum + (loan.instalments || []).reduce((paid, row) => paid + Number(row.amount_paid || 0), 0), 0)
+                const outstanding = loans.filter(loan => ['active','overdue'].includes(loan.status)).reduce((sum, loan) => sum + Number(loan.outstanding_balance || 0), 0)
+                const lifetimeInterest = loans.reduce((sum, loan) => {
+                  const firstDisbursement = (loan.loan_logs || []).filter(log => log.activity_type === 'disbursement').sort((a,b) => new Date(a.created_at)-new Date(b.created_at))[0]
+                  const originalPrincipal = Number(firstDisbursement?.amount || (Number(loan.rollover_count || 0) === 0 ? loan.principal : 0))
+                  const loanRepayments = (loan.instalments || []).reduce((paid, row) => paid + Number(row.amount_paid || 0), 0)
+                  return sum + Math.max(0, loanRepayments - originalPrincipal)
+                }, 0)
+                return <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="bg-gray-50 rounded-lg p-3 text-center"><p className="text-xs text-gray-500">Original cash disbursed</p><p className="font-bold text-gray-800 text-sm">₦{originalCashDisbursed.toLocaleString()}</p></div>
+                  <div className="bg-gray-50 rounded-lg p-3 text-center"><p className="text-xs text-gray-500">Lifetime repayments</p><p className="font-bold text-green-600 text-sm">₦{lifetimeRepayments.toLocaleString()}</p></div>
+                  <div className="bg-gray-50 rounded-lg p-3 text-center"><p className="text-xs text-gray-500">Lifetime interest collected*</p><p className="font-bold text-green-700 text-sm">₦{lifetimeInterest.toLocaleString()}</p></div>
+                  <div className="bg-gray-50 rounded-lg p-3 text-center"><p className="text-xs text-gray-500">Outstanding balances</p><p className="font-bold text-red-600 text-sm">₦{outstanding.toLocaleString()}</p></div>
                 </div>
-              )}
+              })()}
 
               <div>
                 <h3 className="text-sm font-semibold text-gray-700 mb-3">Loan History</h3>
@@ -180,11 +195,10 @@ export default function Loanees() {
                           <div>
                             <p className="text-sm font-medium text-gray-700">
                               ₦{Number(loan.principal).toLocaleString()}
-                              <span className="text-gray-400 font-normal"> principal</span>
+                              <span className="text-gray-400 font-normal"> {Number(loan.rollover_count || 0) > 0 ? 'current rollover capital' : 'original principal'}</span>
                             </p>
-                            <p className="text-xs text-gray-500">
-                              Total: ₦{Number(loan.total_owed).toLocaleString()}
-                            </p>
+                            <p className="text-xs text-gray-500">Current-cycle total: ₦{Number(loan.total_owed).toLocaleString()} · Current-cycle paid: ₦{Number(loan.amount_paid).toLocaleString()}</p>
+                            <p className="text-xs text-gray-500">Lifetime repayments: ₦{(loan.instalments || []).reduce((sum, row) => sum + Number(row.amount_paid || 0), 0).toLocaleString()}</p>
                           </div>
                           {getStatusBadge(loan.status)}
                         </div>
@@ -203,7 +217,7 @@ export default function Loanees() {
                             </p>
                             {loan.instalments.map(inst => (
                               <div key={inst.id} className="flex justify-between text-xs text-gray-500">
-                                <span>₦{Number(inst.amount_paid).toLocaleString()}</span>
+                                <span>₦{Number(inst.amount_paid).toLocaleString()} · {getRecordedPaymentCycle(loan, inst) === null ? 'Cycle unverified' : getRecordedPaymentCycle(loan, inst) === 0 ? 'Original cycle' : `Rollover #${getRecordedPaymentCycle(loan, inst)}`}</span>
                                 <span>{new Date(inst.payment_date).toLocaleDateString('en-NG', {
                                   day: 'numeric', month: 'short', year: 'numeric'
                                 })}</span>
@@ -217,6 +231,7 @@ export default function Loanees() {
                 )}
               </div>
 
+              </section>
             </div>
           )}
 

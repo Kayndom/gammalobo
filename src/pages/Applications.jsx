@@ -21,16 +21,16 @@ function ActiveLoanWarning({ applicantId }) {
 function ApplicationDetail({ app, onClose }) {
   if (!app) return null
   return (
-    <div className="fixed inset-0 bg-black bg-opacity-50 z-50 flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg overflow-y-auto" style={{ maxHeight: '90vh' }}>
-        <div className="p-5 border-b flex justify-between items-center sticky top-0 bg-white rounded-t-2xl">
-          <h2 className="font-bold text-gray-800">Application Details</h2>
-          <button onClick={onClose} className="text-gray-400 hover:text-gray-600 text-xl font-bold">✕</button>
+    <div className="fixed inset-0 z-[60] bg-slate-950/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-5" onClick={onClose}>
+      <section role="dialog" aria-modal="true" aria-label="Application details" onClick={e => e.stopPropagation()} className="bg-white w-full sm:max-w-2xl rounded-t-2xl sm:rounded-xl shadow-2xl overflow-y-auto" style={{ maxHeight: '94dvh' }}>
+        <div className="p-5 sm:p-6 border-b border-slate-200 flex justify-between items-center sticky top-0 bg-white/95 backdrop-blur z-10">
+          <div><p className="text-xs uppercase tracking-wide text-slate-500 font-semibold">Application record</p><h2 className="font-bold text-lg text-slate-900 mt-1">Application Details</h2></div>
+          <button type="button" onClick={onClose} aria-label="Close application details" className="w-9 h-9 shrink-0 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">×</button>
         </div>
-        <div className="p-5 space-y-5">
+        <div className="p-5 sm:p-6 space-y-5">
           <div>
             <p className="text-xs font-bold text-gray-500 uppercase tracking-wide mb-3">Loan Info</p>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="bg-gray-50 rounded-lg p-3">
                 <p className="text-xs text-gray-400">Amount Requested</p>
                 <p className="font-bold text-gray-800">₦{Number(app.loan_amount_requested).toLocaleString()}</p>
@@ -107,7 +107,7 @@ function ApplicationDetail({ app, onClose }) {
             </div>
           )}
         </div>
-      </div>
+      </section>
     </div>
   )
 }
@@ -121,6 +121,7 @@ export default function Applications() {
   const [showNewLink, setShowNewLink] = useState(false)
   const [copiedLink, setCopiedLink] = useState('')
   const [search, setSearch] = useState('')
+  const [statusFilter, setStatusFilter] = useState('all')
   const [customRate, setCustomRate] = useState('')
   const [customDuration, setCustomDuration] = useState('')
   const [viewApp, setViewApp] = useState(null)
@@ -242,17 +243,17 @@ export default function Applications() {
 
   return (
     <MainLayout>
-      <div className="max-w-6xl mx-auto">
+      <div className="max-w-7xl mx-auto">
 
-        <div className="flex justify-between items-center mb-8">
+        <div className="flex flex-wrap justify-between items-end gap-3 mb-7">
           <div>
-            <h1 className="text-2xl font-bold text-gray-800">Applications</h1>
-            <p className="text-gray-500 text-sm">Generate links and manage loan applications</p>
+            <p className="text-xs uppercase tracking-[.14em] font-semibold text-slate-500 mb-1">WORKSPACE</p><h1 className="text-2xl font-bold text-slate-800">Applications</h1>
+            <p className="text-slate-500 text-sm">Generate links and manage loan applications</p>
           </div>
         </div>
 
-        <div className="bg-white rounded-xl shadow-sm p-6 mb-6">
-          <h2 className="text-sm font-semibold text-gray-700 mb-4">Generate New Application Link</h2>
+        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 sm:p-6 mb-5">
+          <div className="mb-4"><h2 className="text-sm font-bold text-slate-800">Create an application link</h2><p className="text-xs text-slate-500 mt-1">Set the requested amount and any agreement-specific terms. Leave custom terms blank to use your defaults.</p></div>
           <div className="space-y-3">
             <input
               type="text"
@@ -264,7 +265,7 @@ export default function Applications() {
                   setLoanAmount(raw === '' ? '' : Number(raw).toLocaleString())
                 }
               }}
-              className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-500"
             />
             <div className="flex gap-3">
               <div className="flex-1">
@@ -274,7 +275,7 @@ export default function Applications() {
                   placeholder={`Default: ${appSettings?.standard_interest_rate || 18}%`}
                   value={customRate}
                   onChange={(e) => setCustomRate(e.target.value)}
-                  className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-500"
                 />
               </div>
               <div className="flex-1">
@@ -284,7 +285,7 @@ export default function Applications() {
                   placeholder={`Default: ${appSettings?.loan_duration_days || 30} days`}
                   value={customDuration}
                   onChange={(e) => setCustomDuration(e.target.value)}
-                  className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-500"
                 />
               </div>
             </div>
@@ -292,7 +293,7 @@ export default function Applications() {
               onClick={generateApplicationLink}
               disabled={generating || !loanAmount}
               className="w-full text-white px-6 py-2 rounded-lg text-sm font-medium hover:opacity-90 transition disabled:opacity-50"
-              style={{ background: 'linear-gradient(135deg, #1e3a5f, #2d5282)' }}
+              style={{ background: '#24384b' }}
             >
               {generating ? 'Generating...' : 'Generate Link'}
             </button>
@@ -311,16 +312,31 @@ export default function Applications() {
           )}
         </div>
 
-        <div className="bg-white rounded-xl shadow-sm overflow-hidden">
-          <div className="p-6 border-b">
+        <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+          <div className="p-5 sm:p-6 border-b border-slate-200">
             <h2 className="text-sm font-semibold text-gray-700 mb-3">All Applications</h2>
             <input
               type="text"
               placeholder="Search by name or phone..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-500"
             />
+            <div className="flex gap-2 mt-4 overflow-x-auto pb-1">
+              {[
+                { value: 'all', label: 'All', count: applications.length },
+                { value: 'pending_loanee', label: 'Awaiting applicant', count: applications.filter(a => a.status === 'pending_loanee').length },
+                { value: 'pending_guarantor', label: 'Awaiting guarantor', count: applications.filter(a => a.status === 'pending_guarantor').length },
+                { value: 'pending_review', label: 'Review', count: applications.filter(a => a.status === 'pending_review').length },
+                { value: 'approved', label: 'Approved', count: applications.filter(a => a.status === 'approved').length },
+                { value: 'rejected', label: 'Rejected', count: applications.filter(a => a.status === 'rejected').length },
+                { value: 'cancelled', label: 'Cancelled', count: applications.filter(a => a.status === 'cancelled').length },
+              ].map(tab => (
+                <button key={tab.value} type="button" onClick={() => setStatusFilter(tab.value)} className={`whitespace-nowrap px-3 py-2 rounded-md text-xs font-semibold border transition ${statusFilter === tab.value ? 'bg-slate-800 text-white border-slate-800' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}`}>
+                  {tab.label} <span className={statusFilter === tab.value ? 'text-slate-300' : 'text-slate-400'}>{tab.count}</span>
+                </button>
+              ))}
+            </div>
           </div>
 
           {loading ? (
@@ -329,11 +345,11 @@ export default function Applications() {
             <div className="p-6 text-center text-gray-500 text-sm">No applications yet</div>
           ) : (
             <div className="divide-y">
-              {applications.filter(app =>
+              {applications.filter(app => (statusFilter === 'all' || app.status === statusFilter) && (
                 app.applicants?.full_name?.toLowerCase().includes(search.toLowerCase()) ||
                 app.applicants?.phone?.includes(search)
-              ).map((app) => (
-                <div key={app.id} className="p-6">
+              )).map((app) => (
+                <div key={app.id} className="p-5 sm:p-6 hover:bg-slate-50/70 transition-colors">
                   <div className="flex justify-between items-start">
                     <div className="space-y-1">
                       <div className="flex items-center gap-3 flex-wrap">
@@ -391,7 +407,7 @@ export default function Applications() {
                 `${window.location.origin}/consent/${app.guarantor_consent_token}`
               )
             }
-            className="text-xs bg-blue-50 text-blue-600 px-3 py-1 rounded-lg hover:bg-blue-100 transition"
+            className="text-xs bg-slate-100 text-blue-600 px-3 py-1 rounded-lg hover:bg-blue-100 transition"
           >
             {copiedLink ===
             `${window.location.origin}/consent/${app.guarantor_consent_token}`
@@ -445,7 +461,7 @@ export default function Applications() {
                 `${window.location.origin}/guarantor/${app.guarantor_token}`
               )
             }
-            className="text-xs bg-blue-50 text-blue-600 px-3 py-1 rounded-lg hover:bg-blue-100 transition"
+            className="text-xs bg-slate-100 text-blue-600 px-3 py-1 rounded-lg hover:bg-blue-100 transition"
           >
             {copiedLink ===
             `${window.location.origin}/guarantor/${app.guarantor_token}`

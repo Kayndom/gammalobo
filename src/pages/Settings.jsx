@@ -14,6 +14,14 @@ const [changingPassword, setChangingPassword] = useState(false)
 const [importMessage, setImportMessage] = useState('')
 const [syncing, setSyncing] = useState(false)
 const [syncMessage, setSyncMessage] = useState('')
+const [restorePreview, setRestorePreview] = useState(null)
+const [restoreError, setRestoreError] = useState('')
+const [checkingRestore, setCheckingRestore] = useState(false)
+const [restoreBackupData, setRestoreBackupData] = useState(null)
+const [liveComparison, setLiveComparison] = useState(null)
+const [comparingLive, setComparingLive] = useState(false)
+const [restoringBackup, setRestoringBackup] = useState(false)
+const [restoreResult, setRestoreResult] = useState(null)
 
   useEffect(() => {
     fetchSettings()
@@ -235,114 +243,206 @@ async function handleImport(e) {
   }
 }
 async function exportAll() {
-  const [
-    { data: loans },
-    { data: loanees },
-    { data: payments },
-    { data: applications }
-  ] = await Promise.all([
-    supabase.from('loans').select('*, applicants(full_name, phone), guarantors(full_name, phone)').order('created_at', { ascending: false }),
-    supabase.from('applicants').select('*').not('full_name', 'eq', 'Pending').order('created_at', { ascending: false }),
-    supabase.from('instalments').select('*, loans(applicants(full_name))').order('recorded_at', { ascending: false }),
-    supabase.from('applications').select('*, applicants(full_name, phone), guarantors(full_name, phone)').order('created_at', { ascending: false }),
-  ])
+  // Every business-data table currently used by the application.
+  // Fetch in pages so Supabase's default row limit cannot silently truncate backups.
+  const tables = [
+    'settings',
+    'applicants',
+    'guarantors',
+    'applications',
+    'loans',
+    'instalments',
+    'loan_logs',
+    'rollovers',
+    'capital_injections',
+    'profit_withdrawals',
+    'investors',
+    'investments',
+    'investor_accruals',
+    'investor_payments',
+    'audit_logs',
+  ]
 
-  const date = new Date().toISOString().slice(0, 10)
+  setImportMessage('')
+  const backupTables = {}
+  const recordCounts = {}
+  const pageSize = 1000
 
-  const sections = []
+  try {
+    for (const table of tables) {
+      let allRows = []
+      let from = 0
+      while (true) {
+        const to = from + pageSize - 1
+        const { data, error } = await supabase
+          .from(table)
+          .select('*')
+          .range(from, to)
 
-  if (loans?.length) {
-    sections.push('=== LOANS ===')
-    const headers = ['id','loanee','phone','guarantor','guarantor_phone','principal','interest_rate','interest_amount','total_owed','amount_paid','outstanding_balance','loan_type','status','rollover_count','disbursed_at','due_date','created_at']
-    sections.push(headers.join(','))
-    loans.forEach(l => {
-      sections.push([
-        l.id, l.applicants?.full_name, l.applicants?.phone,
-        l.guarantors?.full_name, l.guarantors?.phone,
-        l.principal, l.interest_rate, l.interest_amount,
-        l.total_owed, l.amount_paid, l.outstanding_balance,
-        l.loan_type, l.status, l.rollover_count,
-        l.disbursed_at, l.due_date, l.created_at
-      ].map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','))
-    })
-    sections.push('')
+        if (error) throw new Error(table + ': ' + error.message)
+        const page = data || []
+        allRows = allRows.concat(page)
+        if (page.length < pageSize) break
+        from += pageSize
+      }
+      backupTables[table] = allRows
+      recordCounts[table] = allRows.length
+    }
+
+    const date = new Date().toISOString()
+    const totalRecords = Object.values(recordCounts).reduce((sum, count) => sum + count, 0)
+    const backup = {
+      format: 'REGNUM_COMPLETE_APP_DATA_BACKUP',
+      version: 2,
+      created_at: date,
+      business: settings?.business_name || 'REGNUM Ventures',
+      coverage: {
+        description: 'Complete row-level snapshot of all application business-data tables listed below.',
+        tables_included: tables,
+        record_counts: recordCounts,
+        total_records: totalRecords,
+        pagination: 'Fetched in pages of 1000 rows until every table was exhausted.',
+        excludes: [
+          'Supabase Auth credentials and password hashes (security-sensitive platform data, not available to the app export)',
+          'Supabase platform configuration, API keys and database schema definitions',
+          'External Google Sheets copies (these are separate external documents)',
+          'Storage files, because this application currently has no active user-document upload workflow in this backup',
+        ],
+      },
+      tables: backupTables,
+      record_counts: recordCounts,
+      total_records: totalRecords,
+    }
+
+    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `regnum_complete_app_backup_${date.slice(0, 10)}.json`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+    alert('Complete application data backup downloaded: ' + totalRecords + ' records across ' + tables.length + ' data tables. See the coverage section inside the file for exact counts and exclusions. Store it securely.')
+  } catch (err) {
+    alert('Backup was not created. ' + err.message + '. No partial backup was downloaded.')
+    console.error('Complete backup failed:', err)
   }
-
-  if (loanees?.length) {
-    sections.push('=== LOANEES ===')
-    const headers = ['id','full_name','phone','email','address','occupation','bvn','nin','id_type','id_number','bank_name','account_number','account_name','created_at']
-    sections.push(headers.join(','))
-    loanees.forEach(l => {
-      sections.push([
-        l.id, l.full_name, l.phone, l.email, l.address,
-        l.occupation, l.bvn, l.nin, l.id_type, l.id_number,
-        l.bank_name, l.account_number, l.account_name, l.created_at
-      ].map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','))
-    })
-    sections.push('')
+}
+async function inspectBackupFile(e) {
+  const file = e.target.files?.[0]
+  setRestorePreview(null)
+  setRestoreBackupData(null)
+  setLiveComparison(null)
+  setRestoreError('')
+  if (!file) return
+  setCheckingRestore(true)
+  try {
+    if (!file.name.toLowerCase().endsWith('.json')) throw new Error('Choose a REGNUM JSON backup file.')
+    const parsed = JSON.parse(await file.text())
+    const expectedTables = ['settings','applicants','guarantors','applications','loans','instalments','loan_logs','rollovers','capital_injections','profit_withdrawals','investors','investments','investor_accruals','investor_payments','audit_logs']
+    if (parsed.format !== 'REGNUM_COMPLETE_APP_DATA_BACKUP' || parsed.version !== 2) throw new Error('This is not a supported REGNUM complete backup (version 2).')
+    if (!parsed.tables || typeof parsed.tables !== 'object') throw new Error('The backup is missing its tables section.')
+    const missing = expectedTables.filter(table => !Array.isArray(parsed.tables[table]))
+    if (missing.length) throw new Error('Backup is incomplete. Missing or invalid tables: ' + missing.join(', '))
+    const counts = {}
+    for (const table of expectedTables) {
+      counts[table] = parsed.tables[table].length
+      if (parsed.record_counts?.[table] !== counts[table]) throw new Error('Record count mismatch for ' + table + '. The file may be incomplete or altered.')
+    }
+    const total = Object.values(counts).reduce((sum, count) => sum + count, 0)
+    if (parsed.total_records !== total) throw new Error('The total record count does not match the contents of the backup.')
+    setRestoreBackupData(parsed)
+    setRestorePreview({ fileName: file.name, createdAt: parsed.created_at || 'Not recorded', total, counts, business: parsed.business || 'REGNUM Ventures', exclusions: parsed.coverage?.excludes || [] })
+  } catch (err) {
+    setRestoreError(err.message || 'Could not inspect this backup file.')
+  } finally {
+    setCheckingRestore(false)
+    e.target.value = ''
   }
-
-  if (payments?.length) {
-    sections.push('=== PAYMENTS ===')
-    const headers = ['id','loan_id','loanee','amount_paid','payment_date','note','recorded_at']
-    sections.push(headers.join(','))
-    payments.forEach(p => {
-      sections.push([
-        p.id, p.loan_id, p.loans?.applicants?.full_name,
-        p.amount_paid, p.payment_date, p.note, p.recorded_at
-      ].map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','))
-    })
-    sections.push('')
-  }
-
-  if (applications?.length) {
-    sections.push('=== APPLICATIONS ===')
-    const headers = ['id','loanee','phone','guarantor','guarantor_phone','loan_amount_requested','status','rejection_reason','created_at','reviewed_at']
-    sections.push(headers.join(','))
-    applications.forEach(a => {
-      sections.push([
-        a.id, a.applicants?.full_name, a.applicants?.phone,
-        a.guarantors?.full_name, a.guarantors?.phone,
-        a.loan_amount_requested, a.status, a.rejection_reason,
-        a.created_at, a.reviewed_at
-      ].map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','))
-    })
-  }
-  const { data: injections } = await supabase.from('capital_injections').select('*').order('injected_at', { ascending: false })
-const { data: withdrawals } = await supabase.from('profit_withdrawals').select('*').order('withdrawn_at', { ascending: false })
-
-if (injections?.length) {
-  sections.push('=== CAPITAL INJECTIONS ===')
-  const headers = ['id', 'amount', 'note', 'injected_at']
-  sections.push(headers.join(','))
-  injections.forEach(i => {
-    sections.push([i.id, i.amount, i.note, i.injected_at]
-      .map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','))
-  })
-  sections.push('')
 }
 
-if (withdrawals?.length) {
-  sections.push('=== WITHDRAWALS ===')
-  const headers = ['id', 'amount', 'withdrawal_type', 'note', 'withdrawn_at']
-  sections.push(headers.join(','))
-  withdrawals.forEach(w => {
-    sections.push([w.id, w.amount, w.withdrawal_type, w.note, w.withdrawn_at]
-      .map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','))
-  })
-  sections.push('')
+
+async function compareBackupWithLive() {
+  if (!restoreBackupData) return
+  setComparingLive(true); setRestoreError(''); setLiveComparison(null)
+  const tables = ['settings','applicants','guarantors','applications','loans','instalments','loan_logs','rollovers','capital_injections','profit_withdrawals','investors','investments','investor_accruals','investor_payments','audit_logs']
+  const foreignKeys = [
+    ['applications','applicant_id','applicants'],['applications','guarantor_id','guarantors'],['guarantors','applicant_id','applicants'],
+    ['instalments','loan_id','loans'],['investments','investor_id','investors'],['investor_accruals','investment_id','investments'],
+    ['investor_payments','investment_id','investments'],['loan_logs','loan_id','loans'],['loans','applicant_id','applicants'],
+    ['loans','application_id','applications'],['loans','guarantor_id','guarantors'],['rollovers','loan_id','loans']
+  ]
+  try {
+    const live = {}, liveById = {}
+    for (const table of tables) {
+      let rows = [], from = 0
+      while (true) {
+        const { data, error } = await supabase.from(table).select('*').range(from, from + 999)
+        if (error) throw new Error('Could not read live ' + table + ': ' + error.message)
+        const page = data || []; rows = rows.concat(page)
+        if (page.length < 1000) break
+        from += 1000
+      }
+      live[table] = rows; liveById[table] = new Map(rows.map(row => [String(row.id), row]))
+    }
+    const backupIds = {}
+    for (const table of tables) backupIds[table] = new Set((restoreBackupData.tables[table] || []).map(row => String(row.id)))
+    const stable = value => Array.isArray(value) ? value.map(stable) : value && typeof value === 'object' ? Object.keys(value).sort().reduce((o,k) => {o[k]=stable(value[k]);return o}, {}) : value
+    const summary = {}, conflicts = [], missingRowsByTable = {}
+    for (const table of tables) {
+      let missing=0, identical=0, different=0; const missingRows=[]
+      for (const row of restoreBackupData.tables[table] || []) {
+        const existing = liveById[table].get(String(row.id))
+        if (!existing) { missing++; missingRows.push(row) }
+        else if (JSON.stringify(stable(existing)) === JSON.stringify(stable(row))) identical++
+        else { different++; if (conflicts.length < 20) conflicts.push({table,id:String(row.id)}) }
+      }
+      summary[table] = {backup:restoreBackupData.tables[table].length,live:live[table].length,missing,identical,different}
+      missingRowsByTable[table]=missingRows
+    }
+    const brokenReferences=[]
+    for (const [child,column,parent] of foreignKeys) for (const row of missingRowsByTable[child]) {
+      const ref=row[column]
+      if (ref && !backupIds[parent].has(String(ref)) && !liveById[parent].has(String(ref)) && brokenReferences.length<20)
+        brokenReferences.push({table:child,column,expectedTable:parent})
+    }
+    setLiveComparison({summary, totalMissing:Object.values(summary).reduce((n,x)=>n+x.missing,0), totalDifferent:Object.values(summary).reduce((n,x)=>n+x.different,0), totalIdentical:Object.values(summary).reduce((n,x)=>n+x.identical,0), conflicts, brokenReferences})
+  } catch(err) {
+    setRestoreError('Live comparison stopped: ' + err.message + '. No records were changed.')
+  } finally { setComparingLive(false) }
 }
 
-  if (!sections.length) return alert('No data to export')
 
-  const blob = new Blob([sections.join('\n')], { type: 'text/csv' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = `regnum_full_backup_${date}.csv`
-  a.click()
-  URL.revokeObjectURL(url)
+async function restoreMissingBackupRecords() {
+  if (!restoreBackupData || !liveComparison) return
+  if (liveComparison.totalMissing < 1) {
+    setRestoreError('There are no missing records to restore.')
+    return
+  }
+  if (liveComparison.totalDifferent > 0 || liveComparison.brokenReferences.length > 0) {
+    setRestoreError('Restore blocked: resolve all conflicts and missing relationship targets first.')
+    return
+  }
+  const confirmed = window.confirm(
+    'FINAL RESTORE CONFIRMATION\\n\\nThis will insert only missing records into the LIVE REGNUM database. Existing records will not be overwritten or deleted. The operation is atomic and will roll back if any database rule fails.\\n\\nConfirm that you have downloaded a fresh backup and selected the correct file.'
+  )
+  if (!confirmed) return
+  setRestoringBackup(true)
+  setRestoreError('')
+  setRestoreResult(null)
+  try {
+    const { data, error } = await supabase.rpc('restore_regnum_backup', { p_backup: restoreBackupData })
+    if (error) throw error
+    setRestoreResult(data)
+    await compareBackupWithLive()
+  } catch (err) {
+    setRestoreError('Restore could not be confirmed. Check the live comparison before retrying; the database function is transactional and rolls back on database errors. ' + (err.message || 'Unknown error'))
+  } finally {
+    setRestoringBackup(false)
+  }
 }
+
 async function syncAllToSheets() {
   setSyncing(true)
   setSyncMessage('')
@@ -401,17 +501,17 @@ async function syncAllToSheets() {
 
   return (
     <MainLayout>
-      <div className="max-w-2xl mx-auto">
+      <div className="max-w-4xl mx-auto">
 
-        <div className="mb-8">
-          <h1 className="text-2xl font-bold text-gray-800">Settings</h1>
-          <p className="text-gray-500 text-sm">Manage your business details and loan rates</p>
+        <div className="mb-7"><p className="text-xs uppercase tracking-[.14em] font-semibold text-slate-500 mb-1">ADMINISTRATION</p>
+          <h1 className="text-2xl font-bold text-slate-800">Settings</h1>
+          <p className="text-slate-500 text-sm">Manage business information, lending defaults, security and backups</p>
         </div>
 
-        <div className="bg-white rounded-xl shadow-sm p-6 space-y-6">
+        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 sm:p-7 space-y-7">
 
           <div>
-            <h2 className="text-sm font-semibold text-gray-700 mb-4 uppercase tracking-wide">
+            <h2 className="text-sm font-bold text-slate-800 mb-4">
               Business Details
             </h2>
             <div className="space-y-4">
@@ -421,7 +521,7 @@ async function syncAllToSheets() {
                   type="text"
                   value={settings.business_name || ''}
                   onChange={(e) => handleChange('business_name', e.target.value)}
-                  className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-500"
                 />
               </div>
               <div>
@@ -430,7 +530,7 @@ async function syncAllToSheets() {
                   type="text"
                   value={settings.repayment_bank || ''}
                   onChange={(e) => handleChange('repayment_bank', e.target.value)}
-                  className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-500"
                 />
               </div>
               <div>
@@ -439,7 +539,7 @@ async function syncAllToSheets() {
                   type="text"
                   value={settings.repayment_account_name || ''}
                   onChange={(e) => handleChange('repayment_account_name', e.target.value)}
-                  className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-500"
                 />
               </div>
               <div>
@@ -448,13 +548,13 @@ async function syncAllToSheets() {
                   type="text"
                   value={settings.repayment_account_no || ''}
                   onChange={(e) => handleChange('repayment_account_no', e.target.value)}
-                  className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-500"
                 />
               </div>
             </div>
           </div>
 
-          <div className="border-t pt-6">
+          <div className="border-t border-slate-200 pt-6">
             <h2 className="text-sm font-semibold text-gray-700 mb-4 uppercase tracking-wide">
               Loan Settings
             </h2>
@@ -467,7 +567,7 @@ async function syncAllToSheets() {
                   type="number"
                   value={settings.standard_interest_rate || ''}
                   onChange={(e) => handleChange('standard_interest_rate', e.target.value)}
-                  className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-500"
                 />
               </div>
               <div>
@@ -478,7 +578,7 @@ async function syncAllToSheets() {
                   type="number"
                   value={settings.penalty_interest_rate || ''}
                   onChange={(e) => handleChange('penalty_interest_rate', e.target.value)}
-                  className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-500"
                 />
               </div>
               <div>
@@ -489,7 +589,7 @@ async function syncAllToSheets() {
                   type="number"
                   value={settings.loan_duration_days || ''}
                   onChange={(e) => handleChange('loan_duration_days', e.target.value)}
-                  className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-500"
                 />
               </div>
               <div>
@@ -500,7 +600,7 @@ async function syncAllToSheets() {
     type="number"
     value={settings.monthly_earnings_rate || ''}
     onChange={(e) => handleChange('monthly_earnings_rate', e.target.value)}
-    className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+    className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-500"
   />
   <p className="text-xs text-gray-400 mt-1">Percentage of total profit suggested as your monthly earnings</p>
 </div>
@@ -516,7 +616,7 @@ async function syncAllToSheets() {
           <button
             onClick={handleSave}
             disabled={saving}
-            className="w-full bg-blue-600 text-white py-2 rounded-lg text-sm font-medium hover:bg-blue-700 transition disabled:opacity-50"
+            className="w-full bg-slate-800 text-white py-3 rounded-md text-sm font-semibold hover:bg-slate-700 transition disabled:opacity-50"
           >
             {saving ? 'Saving...' : 'Save Settings'}
           </button>
@@ -530,7 +630,7 @@ async function syncAllToSheets() {
       placeholder="Enter new password"
       value={password}
       onChange={(e) => setPassword(e.target.value)}
-      className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+      className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-500"
     />
     {passwordMessage && (
       <p className={`text-sm ${passwordMessage.includes('Error') ? 'text-red-500' : 'text-green-600'}`}>
@@ -557,7 +657,7 @@ async function syncAllToSheets() {
     <button
       onClick={exportLoans}
       className="w-full py-2 rounded-lg text-sm font-medium text-white hover:opacity-90 transition"
-      style={{ background: 'linear-gradient(135deg, #1e3a5f, #2d5282)' }}
+      style={{ background: '#24384b' }}
     >
       Export Loans to CSV
     </button>
@@ -586,10 +686,11 @@ async function syncAllToSheets() {
     <button
   onClick={exportAll}
   className="w-full py-2 rounded-lg text-sm font-medium text-white hover:opacity-90 transition"
-  style={{ background: 'linear-gradient(135deg, #c9a84c, #e6c97a)' }}
+  style={{ background: '#24384b' }}
 >
-  Export Everything (Full Backup)
+  Download All App Data (JSON)
 </button>
+<p className="text-xs text-slate-500">Includes every business-data table used by the app, full row contents, audit history and record counts. Large tables are downloaded in pages to avoid silent row-limit omissions. Login credentials, platform secrets, external Google Sheets and uploaded storage files are excluded and identified in the backup manifest.</p>
 <div className="border-t pt-3">
   <p className="text-xs text-gray-500 mb-2">Sync all existing data to Google Sheets</p>
   {syncMessage && (
@@ -601,13 +702,52 @@ async function syncAllToSheets() {
     onClick={syncAllToSheets}
     disabled={syncing}
     className="w-full py-2 rounded-lg text-sm font-medium text-white hover:opacity-90 transition disabled:opacity-50"
-    style={{ background: 'linear-gradient(135deg, #16a34a, #15803d)' }}
+    style={{ background: '#475569' }}
   >
     {syncing ? 'Syncing...' : '📊 Sync All Data to Google Sheets'}
   </button>
 </div>
-    <div className="border-t pt-3">
-      <p className="text-xs text-gray-500 mb-2">Import CSV backup to restore data</p>
+    <div className="border-t pt-5">
+  <h3 className="text-sm font-semibold text-slate-800 mb-2">Restore backup — validation preview</h3>
+  <p className="text-xs text-slate-500 mb-3">Select a REGNUM JSON backup to check its format, required tables and record counts. This step is read-only: it does not change or restore any live records.</p>
+  <label className="w-full py-3 rounded-md text-sm font-medium text-center block cursor-pointer border border-slate-300 hover:border-slate-500 transition text-slate-700">
+    {checkingRestore ? 'Checking backup…' : 'Choose JSON backup to inspect'}
+    <input type="file" className="hidden" onChange={inspectBackupFile} disabled={checkingRestore} />
+  </label>
+  {restoreError && <p className="text-sm text-red-600 mt-3">Backup check failed: {restoreError}</p>}
+  {restorePreview && (
+    <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-4 space-y-3">
+      <div><p className="text-sm font-semibold text-slate-800">Backup passed the structural checks</p><p className="text-xs text-slate-500">{restorePreview.fileName} · {restorePreview.business} · {restorePreview.createdAt}</p></div>
+      <p className="text-sm text-slate-700"><strong>{restorePreview.total.toLocaleString()}</strong> records across {Object.keys(restorePreview.counts).length} required data tables</p>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">{Object.entries(restorePreview.counts).map(([table,count])=><div key={table} className="flex justify-between gap-3 text-xs border-b border-slate-200 py-1"><span className="text-slate-600">{table}</span><strong className="text-slate-800">{count.toLocaleString()}</strong></div>)}</div>
+      {restorePreview.exclusions.length>0 && <div><p className="text-xs font-semibold text-slate-700 mb-1">Not contained in this file</p><ul className="list-disc pl-5 text-xs text-slate-500 space-y-1">{restorePreview.exclusions.map((item,index)=><li key={index}>{item}</li>)}</ul></div>}
+      <button type="button" onClick={compareBackupWithLive} disabled={comparingLive} className="w-full py-3 rounded-md text-sm font-semibold text-white disabled:opacity-50" style={{background:'#24384b'}}>{comparingLive?'Comparing with live database…':'Compare backup with live database (read-only)'}</button>
+      {liveComparison && <div className="border-t border-slate-200 pt-3 space-y-3">
+        <p className="text-sm font-semibold text-slate-800">Live comparison complete — read-only</p>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+          <div className="rounded border bg-white p-3"><strong className="block text-lg">{liveComparison.totalMissing.toLocaleString()}</strong><span className="text-slate-500">Backup records not in live DB</span></div>
+          <div className="rounded border bg-white p-3"><strong className="block text-lg">{liveComparison.totalIdentical.toLocaleString()}</strong><span className="text-slate-500">Existing identical records</span></div>
+          <div className="rounded border bg-white p-3"><strong className="block text-lg">{liveComparison.totalDifferent.toLocaleString()}</strong><span className="text-slate-500">Existing IDs with differences</span></div>
+        </div>
+        {Object.entries(liveComparison.summary).map(([table,item])=><div key={table} className="flex flex-wrap justify-between gap-2 border-b border-slate-200 py-2 text-xs"><strong className="text-slate-700">{table}</strong><span className="text-slate-500">Backup {item.backup} · Live {item.live} · Missing {item.missing} · Identical {item.identical} · Different {item.different}</span></div>)}
+        {liveComparison.brokenReferences.length>0 && <div className="rounded border border-red-200 bg-red-50 p-3"><p className="text-sm font-semibold text-red-800">Missing relationship targets</p><p className="text-xs text-red-700">{liveComparison.brokenReferences.length} missing parent references detected (up to 20 shown). These must be resolved before any import.</p></div>}
+        {liveComparison.totalDifferent>0 && <div className="rounded border border-amber-200 bg-amber-50 p-3"><p className="text-sm font-semibold text-amber-800">Conflicting existing records ({liveComparison.totalDifferent})</p><p className="text-xs text-amber-700">The same IDs exist with different contents. No overwrite will be attempted. Example tables: {Array.from(new Set(liveComparison.conflicts.map(x=>x.table))).join(', ')}.</p></div>}
+        {liveComparison.totalDifferent===0 && liveComparison.brokenReferences.length===0 && <p className="text-xs text-emerald-700">No ID conflicts or missing relationship targets were detected. No records have been restored.</p>}
+        <p className="text-xs text-slate-500">Comparison is read-only. A restore, when needed, inserts only missing rows and refuses conflicts. Existing records are never overwritten or deleted.</p>
+        {liveComparison.totalMissing > 0 && liveComparison.totalDifferent === 0 && liveComparison.brokenReferences.length === 0 && (
+          <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 space-y-2">
+            <p className="text-sm font-semibold text-amber-900">Missing records are eligible for controlled recovery</p>
+            <p className="text-xs text-amber-800">Before restoring, download a fresh complete backup. The restore runs as one database transaction; any constraint or settlement failure rolls back the entire operation.</p>
+            <button type="button" onClick={restoreMissingBackupRecords} disabled={restoringBackup || comparingLive} className="w-full py-3 rounded-md text-sm font-semibold text-white disabled:opacity-50" style={{background:'#8a4b16'}}>{restoringBackup ? 'Restoring missing records…' : 'Restore missing records to live database'}</button>
+          </div>
+        )}
+        {restoreResult && <div className="rounded border border-emerald-200 bg-emerald-50 p-3"><p className="text-sm font-semibold text-emerald-800">Restore transaction completed</p><p className="text-xs text-emerald-700">Inserted {Number(restoreResult.total_inserted || 0).toLocaleString()} missing records. Existing records were not overwritten or deleted.</p></div>}
+      </div>}
+    </div>
+  )}
+</div>
+<div className="border-t pt-3">
+      <p className="text-xs text-gray-500 mb-2">Legacy CSV import (limited)</p><p className="text-xs text-amber-700 mb-2">This is not a full restore tool. It can import borrower rows only; other CSV files are only checked, not restored. Do not use it to restore financial records.</p>
       <label className="w-full py-2 rounded-lg text-sm font-medium text-center block cursor-pointer border-2 border-dashed border-gray-300 hover:border-blue-400 transition text-gray-500">
         Click to Import CSV
         <input

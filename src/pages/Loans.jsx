@@ -1,7 +1,22 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import MainLayout from '../layouts/MainLayout'
 import { supabase } from '../lib/supabase'
 import { logLoanToSheets, logPaymentToSheets } from '../lib/sheets'
+
+function getRecordedPaymentCycle(loan, instalment) {
+  const explicitCycle = Number(instalment.rollover_number || 0)
+  if (explicitCycle > 0) return explicitCycle
+  const logs = loan.loan_logs || []
+  const matchingLogs = logs.filter(log =>
+    log.activity_type === 'payment' &&
+    Math.abs(Number(log.amount || 0) - Number(instalment.amount_paid || 0)) < 0.02
+  )
+  if (!matchingLogs.length) return null
+  const cycles = [...new Set(matchingLogs.map(log =>
+    logs.filter(event => event.activity_type === 'rollover' && new Date(event.created_at) < new Date(log.created_at)).length
+  ))]
+  return cycles.length === 1 ? cycles[0] : null
+}
 
 function LoanLedger({ loanId, loan, onPrint }) {
   const [logs, setLogs] = useState([])
@@ -79,8 +94,13 @@ export default function Loans() {
   const [approvedApps, setApprovedApps] = useState([])
   const [disbursing, setDisbursing] = useState(null)
   const [rollovers, setRollovers] = useState([])
+  const [showRolloverForm, setShowRolloverForm] = useState(false)
+  const [rolloverForm, setRolloverForm] = useState({ startDate: '', rate: '', duration: '' })
+  const [rollingOver, setRollingOver] = useState(false)
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState('all')
+  const repaymentLock = useRef(false)
+  const rolloverLock = useRef(false)
 
   useEffect(() => { fetchLoans() }, [])
 
@@ -88,7 +108,7 @@ export default function Loans() {
     await supabase.rpc('check_overdue_loans')
     const { data } = await supabase
       .from('loans')
-      .select(`*, applicants(*), guarantors(*), instalments(*)`)
+      .select(`*, applicants(*), guarantors(*), instalments(*), loan_logs(*)`)
       .order('created_at', { ascending: false })
     if (data) setLoans(data)
     setLoading(false)
@@ -151,7 +171,7 @@ export default function Loans() {
         loan_id: newLoan.id,
         activity_type: 'disbursement',
         description: `Loan disbursed to ${app.applicants?.full_name}. Principal: ₦${Number(principal).toLocaleString()}, Interest (${rate}%): ₦${Number(interest).toLocaleString()}, Total Owed: ₦${Number(total).toLocaleString()}, Due Date: ${dueDate.toLocaleDateString('en-NG', { day: 'numeric', month: 'long', year: 'numeric' })}`,
-        amount: total,
+        amount: principal,
         balance_after: total,
       })
       await logLoanToSheets(newLoan, app.applicants, app.guarantors)
@@ -161,53 +181,46 @@ export default function Loans() {
   }
 
   async function addInstalment() {
-    if (!instalment.amount || !instalment.date) return
+    if (!instalment.amount || !instalment.date || !selectedLoan) return
+    if (repaymentLock.current) return
+    repaymentLock.current = true
     setAdding(true)
     setMessage('')
     const amount = parseFloat(instalment.amount.replace(/,/g, ''))
-
-    const { error: instalmentError } = await supabase.from('instalments').insert({
-      loan_id: selectedLoan.id,
-      amount_paid: amount,
-      payment_date: instalment.date,
-      note: instalment.note,
-    })
-
-    if (instalmentError) {
-      setMessage('Error recording payment')
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setMessage('Enter a valid payment amount')
       setAdding(false)
+      repaymentLock.current = false
       return
     }
 
-    const newAmountPaid = (selectedLoan.amount_paid || 0) + amount
-    const newOutstanding = selectedLoan.total_owed - newAmountPaid
-    const newStatus = newOutstanding <= 0 ? 'settled' : selectedLoan.status === 'overdue' ? 'overdue' : 'active'
-    await supabase.from('loans').update({
-      amount_paid: newAmountPaid,
-      outstanding_balance: newOutstanding <= 0 ? 0 : newOutstanding,
-      status: newStatus,
-    }).eq('id', selectedLoan.id)
-
-    await supabase.from('loan_logs').insert({
-      loan_id: selectedLoan.id,
-      activity_type: 'payment',
-      description: `Payment received: ₦${Number(amount).toLocaleString()}${instalment.note ? ` — ${instalment.note}` : ''}`,
-      amount: amount,
-      balance_after: newOutstanding <= 0 ? 0 : newOutstanding,
+    const { data: result, error } = await supabase.rpc('record_loan_repayment', {
+      p_loan_id: selectedLoan.id,
+      p_amount: amount,
+      p_payment_date: instalment.date,
+      p_note: instalment.note || null,
     })
 
-    if (newStatus === 'settled') {
-      await supabase.from('loan_logs').insert({
-        loan_id: selectedLoan.id,
-        activity_type: 'settled',
-        description: 'Loan fully settled. All payments received.',
-        amount: 0,
-        balance_after: 0,
-      })
+    if (error) {
+      setMessage(`Payment was not recorded: ${error.message}`)
+      setAdding(false)
+      repaymentLock.current = false
+      return
+    }
+
+    repaymentLock.current = false
+    const payment = {
+      id: result.instalment_id,
+      amount_paid: amount,
+      allocated_principal: Number(result.allocated_principal),
+      allocated_interest: Number(result.allocated_interest),
+      rollover_number: Number(result.rollover_number),
+      payment_date: instalment.date,
+      note: instalment.note,
     }
 
     await logPaymentToSheets({
-      id: Date.now().toString(),
+      id: result.instalment_id,
       loan_id: selectedLoan.id,
       amount_paid: amount,
       payment_date: instalment.date,
@@ -220,73 +233,48 @@ export default function Loans() {
     setAdding(false)
     setSelectedLoan(prev => ({
       ...prev,
-      amount_paid: newAmountPaid,
-      outstanding_balance: newOutstanding <= 0 ? 0 : newOutstanding,
-      status: newStatus,
+      amount_paid: Number(result.amount_paid),
+      outstanding_balance: Number(result.outstanding_balance),
+      status: result.status,
+      instalments: [...(prev.instalments || []), payment],
     }))
     fetchLoans()
   }
 
-  async function handleRollover(loan) {
-    const { data: settings } = await supabase.from('settings').select('*').single()
-    const previousOutstanding = loan.outstanding_balance
-    const newPrincipal = previousOutstanding
-    const rate = settings.penalty_interest_rate
-    const interest = (newPrincipal * rate) / 100
-    const total = newPrincipal + interest
-    const now = new Date()
-    const dueDate = new Date(now)
-    dueDate.setDate(dueDate.getDate() + settings.loan_duration_days)
-    const newRolloverCount = (loan.rollover_count || 0) + 1
+  async function handleRollover(loan, form) {
+    const startDate = new Date(`${form.startDate}T12:00:00`)
+    const rate = Number(form.rate)
+    const duration = Number(form.duration)
+    if (!form.startDate || Number.isNaN(startDate.getTime()) || !Number.isFinite(rate) || rate < 0 || !Number.isInteger(duration) || duration < 1) {
+      setMessage('Enter a valid rollover start date, interest rate and duration.')
+      return
+    }
 
-    const { error: loanError } = await supabase.from('loans').update({
-      principal: newPrincipal,
-      interest_rate: rate,
-      interest_amount: interest,
-      total_owed: total,
-      amount_paid: 0,
-      outstanding_balance: total,
-      loan_type: 'rollover',
-      rollover_count: newRolloverCount,
-      last_rolled_over_at: now.toISOString(),
-      due_date: dueDate.toISOString(),
-      status: 'active',
-      disbursed_at: now.toISOString(),
-    }).eq('id', loan.id)
-
-    if (loanError) return
-
-    await supabase.from('rollovers').insert({
-      loan_id: loan.id,
-      rollover_number: newRolloverCount,
-      previous_outstanding: previousOutstanding,
-      new_principal: newPrincipal,
-      new_interest_rate: rate,
-      new_interest_amount: interest,
-      new_total_owed: total,
-      new_due_date: dueDate.toISOString(),
+    if (rolloverLock.current) return
+    rolloverLock.current = true
+    setRollingOver(true)
+    setMessage('')
+    const { error } = await supabase.rpc('rollover_loan', {
+      p_loan_id: loan.id,
+      p_start_date: form.startDate,
+      p_interest_rate: rate,
+      p_duration_days: duration,
     })
 
-    await supabase.from('loan_logs').insert([
-      {
-        loan_id: loan.id,
-        activity_type: 'overdue',
-        description: `Loan became overdue. Outstanding balance at rollover: ₦${Number(previousOutstanding).toLocaleString()}`,
-        amount: previousOutstanding,
-        balance_after: previousOutstanding,
-      },
-      {
-        loan_id: loan.id,
-        activity_type: 'rollover',
-        description: `Loan rolled over. New principal: ₦${Number(newPrincipal).toLocaleString()}, Penalty interest (${rate}%): ₦${Number(interest).toLocaleString()}, New total: ₦${Number(total).toLocaleString()}, New due date: ${dueDate.toLocaleDateString('en-NG', { day: 'numeric', month: 'long', year: 'numeric' })}`,
-        amount: total,
-        balance_after: total,
-      }
-    ])
+    if (error) {
+      setMessage(`Rollover failed: ${error.message}`)
+      setRollingOver(false)
+      rolloverLock.current = false
+      return
+    }
 
+    rolloverLock.current = false
     setSelectedLoan(null)
     setRollovers([])
-    fetchLoans()
+    setShowRolloverForm(false)
+    setRollingOver(false)
+    setMessage('Loan rolled over successfully.')
+    await fetchLoans()
   }
 
   function getWhatsAppRolloverLink(loan, settings) {
@@ -371,7 +359,7 @@ export default function Loans() {
               <div class="row-value">${loan.interest_rate}%</div>
             </div>
             <div class="row">
-              <div class="row-label">Total Paid</div>
+              <div class="row-label">Current-cycle paid</div>
               <div class="row-value">₦${Number(loan.amount_paid).toLocaleString()}</div>
             </div>
             ${payment.note ? `<div class="row"><div class="row-label">Note</div><div class="row-value">${payment.note}</div></div>` : ''}
@@ -476,7 +464,7 @@ export default function Loans() {
 
         <div class="loan-summary">
           <div class="loan-summary-title">Loan Summary</div>
-          <div class="loan-amount">₦${Number(loan.principal).toLocaleString()}</div>
+          <div class="loan-amount">₦${Number(loan.principal).toLocaleString()}</div><div class="loan-summary-title">${Number(loan.rollover_count || 0) > 0 ? "Current rollover capital" : "Original cash principal"}</div>
           <div class="loan-grid">
             <div class="loan-item"><div class="loan-item-label">Total Repayment</div><div class="loan-item-value">₦${Number(loan.total_owed).toLocaleString()}</div></div>
             <div class="loan-item"><div class="loan-item-label">Interest Rate</div><div class="loan-item-value">${displayRate}%</div></div>
@@ -612,9 +600,9 @@ export default function Loans() {
         </div>
 
         <div class="summary">
-          <div class="summary-card"><div class="summary-label">Principal</div><div class="summary-value">₦${Number(loan.principal).toLocaleString()}</div></div>
+          <div class="summary-card"><div class="summary-label">${Number(loan.rollover_count || 0) > 0 ? "Current rollover capital" : "Original principal"}</div><div class="summary-value">₦${Number(loan.principal).toLocaleString()}</div></div>
           <div class="summary-card"><div class="summary-label">Total Owed</div><div class="summary-value">₦${Number(loan.total_owed).toLocaleString()}</div></div>
-          <div class="summary-card"><div class="summary-label">Total Paid</div><div class="summary-value" style="color:#16a34a;">₦${Number(loan.amount_paid).toLocaleString()}</div></div>
+          <div class="summary-card"><div class="summary-label">Current-cycle repayments</div><div class="summary-value" style="color:#16a34a;">₦${Number(loan.amount_paid).toLocaleString()}</div></div>
           <div class="summary-card"><div class="summary-label">Outstanding</div><div class="summary-value" style="color:${Number(loan.outstanding_balance) <= 0 ? '#16a34a' : '#dc2626'};">₦${Number(loan.outstanding_balance).toLocaleString()}</div></div>
         </div>
 
@@ -707,9 +695,9 @@ export default function Loans() {
           </div>
         )}
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] gap-5 lg:gap-6">
 
-          <div className="bg-white rounded-2xl shadow-sm overflow-hidden">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
             <div className="p-4 border-b space-y-3">
               <div className="flex items-center gap-3">
                 <div className="w-1 h-5 rounded-full" style={{ background: '#c9a84c' }}></div>
@@ -720,7 +708,7 @@ export default function Loans() {
                 placeholder="Search by name..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                className="w-full border border-gray-200 rounded-xl px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className="w-full border border-gray-200 rounded-xl px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-500"
               />
               <div className="flex gap-2 flex-wrap">
                 {['all', 'active', 'overdue', 'settled'].map(f => (
@@ -755,7 +743,7 @@ export default function Loans() {
                       fetchRollovers(loan.id)
                       setMessage('')
                     }}
-                    className={`p-4 cursor-pointer hover:bg-gray-50 transition ${selectedLoan?.id === loan.id ? 'bg-blue-50' : ''}`}
+                    className={`p-4 cursor-pointer hover:bg-gray-50 transition ${selectedLoan?.id === loan.id ? 'bg-slate-100' : ''}`}
                   >
                     <div className="flex justify-between items-start">
                       <div className="space-y-1">
@@ -786,7 +774,11 @@ export default function Loans() {
           </div>
 
           {selectedLoan && (
-            <div className="bg-white rounded-2xl shadow-sm p-6 space-y-5 overflow-auto" style={{ maxHeight: '90vh' }}>
+            <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-[2px] flex items-center justify-center p-2 sm:p-5" onClick={() => setSelectedLoan(null)}>
+              <section role="dialog" aria-modal="true" aria-label="Loan details" onClick={e => e.stopPropagation()} className="bg-white w-full max-w-3xl rounded-xl shadow-2xl overflow-y-auto overscroll-contain p-4 sm:p-7 space-y-5" style={{ maxHeight: 'calc(100dvh - 16px)', paddingBottom: 'max(1rem, env(safe-area-inset-bottom))', WebkitOverflowScrolling: 'touch' }}>
+                <div className="sticky top-0 z-10 -mx-4 -mt-4 sm:-mx-7 sm:-mt-7 px-4 sm:px-7 py-2 mb-1 bg-white/95 backdrop-blur border-b border-slate-200 flex justify-end">
+                  <button type="button" onClick={() => setSelectedLoan(null)} className="w-9 h-9 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50" aria-label="Close loan details">×</button>
+                </div>
 
               <div className="flex justify-between items-start">
                 <div>
@@ -811,28 +803,51 @@ export default function Loans() {
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div className="rounded-xl p-3" style={{ background: '#f8fafc' }}>
-                  <p className="text-xs text-gray-400">Principal</p>
-                  <p className="font-bold text-gray-800">₦{Number(selectedLoan.principal).toLocaleString()}</p>
+              {(() => {
+                const originalDisbursement = (selectedLoan.loan_logs || [])
+                  .filter(log => log.activity_type === 'disbursement')
+                  .sort((a, b) => new Date(a.created_at) - new Date(b.created_at))[0]
+                const originalCapital = Number(originalDisbursement?.amount || (Number(selectedLoan.rollover_count || 0) === 0 ? selectedLoan.principal : 0))
+                const lifetimeRepayments = (selectedLoan.instalments || []).reduce((sum, row) => sum + Number(row.amount_paid || 0), 0)
+                const lifetimeInterest = Math.max(0, lifetimeRepayments - originalCapital)
+                return <div className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="rounded-xl p-3" style={{ background: '#f8fafc' }}>
+                      <p className="text-xs text-gray-400">Original cash disbursed</p>
+                      <p className="font-bold text-gray-800">₦{originalCapital.toLocaleString()}</p>
+                    </div>
+                    <div className="rounded-xl p-3" style={{ background: '#fff7ed' }}>
+                      <p className="text-xs text-orange-600">Current rollover capital</p>
+                      <p className="font-bold text-gray-800">₦{Number(selectedLoan.principal).toLocaleString()}</p>
+                    </div>
+                    <div className="rounded-xl p-3" style={{ background: '#f8fafc' }}>
+                      <p className="text-xs text-gray-400">Current-cycle interest ({selectedLoan.interest_rate}%)</p>
+                      <p className="font-bold text-gray-800">₦{Number(selectedLoan.interest_amount).toLocaleString()}</p>
+                    </div>
+                    <div className="rounded-xl p-3" style={{ background: '#f8fafc' }}>
+                      <p className="text-xs text-gray-400">Current-cycle total owed</p>
+                      <p className="font-bold text-gray-800">₦{Number(selectedLoan.total_owed).toLocaleString()}</p>
+                    </div>
+                    <div className="rounded-xl p-3" style={{ background: '#f8fafc' }}>
+                      <p className="text-xs text-gray-400">Current-cycle repayments</p>
+                      <p className="font-bold text-green-600">₦{Number(selectedLoan.amount_paid).toLocaleString()}</p>
+                    </div>
+                    <div className="rounded-xl p-3" style={{ background: '#f8fafc' }}>
+                      <p className="text-xs text-gray-400">Lifetime repayments</p>
+                      <p className="font-bold text-green-700">₦{lifetimeRepayments.toLocaleString()}</p>
+                    </div>
+                    <div className="rounded-xl p-3" style={{ background: '#f0fdf4' }}>
+                      <p className="text-xs text-green-700">Lifetime interest collected*</p>
+                      <p className="font-bold text-green-700">₦{lifetimeInterest.toLocaleString()}</p>
+                    </div>
+                    <div className="rounded-xl p-3" style={{ background: '#fff1f2' }}>
+                      <p className="text-xs text-red-400">Current outstanding balance</p>
+                      <p className="font-black text-red-600 text-xl">₦{Number(selectedLoan.outstanding_balance).toLocaleString()}</p>
+                    </div>
+                  </div>
+                  {Number(selectedLoan.rollover_count || 0) > 0 && <p className="text-xs text-gray-500">The original cash disbursement is shown separately from the capital carried into the latest rollover. *Lifetime interest is a cash-basis estimate: lifetime repayments less original principal, floored at zero. Finance remains the authoritative reconciled report where historical allocations are incomplete.</p>}
                 </div>
-                <div className="rounded-xl p-3" style={{ background: '#f8fafc' }}>
-                  <p className="text-xs text-gray-400">Interest ({selectedLoan.interest_rate}%)</p>
-                  <p className="font-bold text-gray-800">₦{Number(selectedLoan.interest_amount).toLocaleString()}</p>
-                </div>
-                <div className="rounded-xl p-3" style={{ background: '#f8fafc' }}>
-                  <p className="text-xs text-gray-400">Total Owed</p>
-                  <p className="font-bold text-gray-800">₦{Number(selectedLoan.total_owed).toLocaleString()}</p>
-                </div>
-                <div className="rounded-xl p-3" style={{ background: '#f8fafc' }}>
-                  <p className="text-xs text-gray-400">Amount Paid</p>
-                  <p className="font-bold text-green-600">₦{Number(selectedLoan.amount_paid).toLocaleString()}</p>
-                </div>
-                <div className="col-span-2 rounded-xl p-3" style={{ background: '#fff1f2' }}>
-                  <p className="text-xs text-red-400">Outstanding Balance</p>
-                  <p className="font-black text-red-600 text-xl">₦{Number(selectedLoan.outstanding_balance).toLocaleString()}</p>
-                </div>
-              </div>
+              })()}
 
               <div className="space-y-1">
                 <p className="text-xs text-gray-400">Disbursed: {new Date(selectedLoan.disbursed_at).toLocaleDateString('en-NG', { day: 'numeric', month: 'short', year: 'numeric' })}</p>
@@ -878,6 +893,10 @@ export default function Loans() {
                       <div key={inst.id} className="flex justify-between items-center rounded-xl p-3" style={{ background: '#f8fafc' }}>
                         <div>
                           <p className="text-sm font-semibold text-gray-700">₦{Number(inst.amount_paid).toLocaleString()}</p>
+                          <p className="text-xs text-gray-500">
+                            {getRecordedPaymentCycle(selectedLoan, inst) === null ? 'Legacy payment · cycle not verified' : getRecordedPaymentCycle(selectedLoan, inst) === 0 ? 'Original loan cycle' : `Rollover cycle #${getRecordedPaymentCycle(selectedLoan, inst)}`}
+                            {Number.isFinite(Number(inst.allocated_principal)) && Number(inst.allocated_principal) + Number(inst.allocated_interest) > 0 ? ` · Principal ₦${Number(inst.allocated_principal).toLocaleString()} · Interest ₦${Number(inst.allocated_interest).toLocaleString()}` : ''}
+                          </p>
                           {inst.note && <p className="text-xs text-gray-400">{inst.note}</p>}
                         </div>
                         <div className="text-right">
@@ -945,33 +964,61 @@ export default function Loans() {
               )}
 
               {(selectedLoan.status === 'active' || selectedLoan.status === 'overdue') && selectedLoan.outstanding_balance > 0 && (
-                <div className="border-t pt-4 space-y-2">
-                  <button
-                    onClick={() => {
-                      if (window.confirm(`Roll over this loan?\n\nOutstanding: ₦${Number(selectedLoan.outstanding_balance).toLocaleString()}\nNew interest: ${appSettings?.penalty_interest_rate || 20}%\nNew due date: ${appSettings?.loan_duration_days || 30} days from today`)) {
-                        handleRollover(selectedLoan)
-                      }
-                    }}
-                    className="w-full text-white py-2 rounded-xl text-sm font-bold hover:opacity-90 transition"
-                    style={{ background: 'linear-gradient(135deg, #ea580c, #c2410c)' }}
-                  >
-                    🔄 Roll Over Loan
-                  </button>
-                  {selectedLoan.guarantors?.phone && (
-                    
-                      <a href={getWhatsAppRolloverLink(selectedLoan, appSettings)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="w-full flex items-center justify-center gap-2 py-2 rounded-xl text-sm font-bold hover:opacity-90 transition"
-                      style={{ background: '#25d366', color: 'white' }}
-                    >
-                      📱 Notify Guarantor on WhatsApp
-                    </a>
+                <div className="border-t pt-4 space-y-3">
+                  {!showRolloverForm ? (
+                    <button onClick={() => {
+                      const now = new Date()
+                      const today = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
+                      setRolloverForm({ startDate: today, rate: String(appSettings?.penalty_interest_rate ?? 20), duration: String(appSettings?.loan_duration_days ?? 30) })
+                      setShowRolloverForm(true)
+                      setMessage('')
+                    }} className="w-full text-white py-2 rounded-xl text-sm font-bold" style={{ background: 'linear-gradient(135deg, #ea580c, #c2410c)' }}>
+                      🔄 Roll Over Loan
+                    </button>
+                  ) : (
+                    <div className="rounded-xl border border-orange-200 p-4 space-y-3" style={{ background: '#fffbf5' }}>
+                      <h3 className="text-sm font-bold text-gray-800">Set rollover terms</h3>
+                      <label className="block text-xs font-semibold text-gray-600">Rollover start date
+                        <input type="date" value={rolloverForm.startDate} onChange={e => setRolloverForm({ ...rolloverForm, startDate: e.target.value })} className="mt-1 w-full border border-slate-200 rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-slate-500" />
+                      </label>
+                      <label className="block text-xs font-semibold text-gray-600">New interest rate (%)
+                        <input type="number" min="0" step="0.01" value={rolloverForm.rate} onChange={e => setRolloverForm({ ...rolloverForm, rate: e.target.value })} className="mt-1 w-full border rounded-lg p-2 text-sm" />
+                      </label>
+                      <label className="block text-xs font-semibold text-gray-600">New duration (days)
+                        <input type="number" min="1" step="1" value={rolloverForm.duration} onChange={e => setRolloverForm({ ...rolloverForm, duration: e.target.value })} className="mt-1 w-full border rounded-lg p-2 text-sm" />
+                      </label>
+                      {(() => {
+                        const principal = Number(selectedLoan.outstanding_balance || 0)
+                        const rate = Number(rolloverForm.rate)
+                        const duration = Number(rolloverForm.duration)
+                        const start = rolloverForm.startDate ? new Date(`${rolloverForm.startDate}T12:00:00`) : null
+                        const due = start && Number.isInteger(duration) && duration > 0 ? new Date(start) : null
+                        if (due) due.setDate(due.getDate() + duration)
+                        const valid = !!start && !Number.isNaN(start.getTime()) && Number.isFinite(rate) && rate >= 0 && Number.isInteger(duration) && duration > 0
+                        return <div className="rounded-lg bg-white p-3 text-xs space-y-1">
+                          <p>New principal: <strong>₦{principal.toLocaleString()}</strong></p>
+                          <p>New interest: <strong>{valid ? `₦${(principal * rate / 100).toLocaleString()}` : '—'}</strong></p>
+                          <p>New total owed: <strong>{valid ? `₦${(principal * (1 + rate / 100)).toLocaleString()}` : '—'}</strong></p>
+                          <p>New due date: <strong>{valid && due ? due.toLocaleDateString('en-NG', { day: 'numeric', month: 'long', year: 'numeric' }) : '—'}</strong></p>
+                        </div>
+                      })()}
+                      {message && <p className="text-xs text-red-600">{message}</p>}
+                      <div className="flex gap-2">
+                        <button onClick={() => { setShowRolloverForm(false); setMessage('') }} className="flex-1 border rounded-lg py-2 text-sm font-semibold">Cancel</button>
+                        <button disabled={rollingOver || !rolloverForm.startDate || !Number.isFinite(Number(rolloverForm.rate)) || Number(rolloverForm.rate) < 0 || !Number.isInteger(Number(rolloverForm.duration)) || Number(rolloverForm.duration) < 1} onClick={() => {
+                          if (window.confirm('Confirm this rollover using the terms shown above?')) handleRollover(selectedLoan, rolloverForm)
+                        }} className="flex-1 text-white rounded-lg py-2 text-sm font-bold disabled:opacity-50" style={{ background: '#c2410c' }}>
+                          {rollingOver ? 'Processing…' : 'Confirm rollover'}
+                        </button>
+                      </div>
+                    </div>
                   )}
+                  {selectedLoan.guarantors?.phone && <a href={getWhatsAppRolloverLink(selectedLoan, appSettings)} target="_blank" rel="noopener noreferrer" className="w-full flex items-center justify-center gap-2 py-2 rounded-xl text-sm font-bold" style={{ background: '#25d366', color: 'white' }}>📱 Notify Guarantor on WhatsApp</a>}
                   <p className="text-xs text-gray-400 text-center">Notify guarantor before or after rolling over</p>
                 </div>
               )}
 
+              </section>
             </div>
           )}
         </div>
