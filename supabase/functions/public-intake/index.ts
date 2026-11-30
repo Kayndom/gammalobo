@@ -28,7 +28,7 @@ const db = createClient(supabaseUrl, serviceKey, {
 
 const json = (body: unknown, status = 200, headers: HeadersInit = {}) =>
   new Response(JSON.stringify(body), { status, headers });
-const fail = (message: string, status = 400) => json({ error: message }, status);
+const fail = (message: string, status = 400, headers: HeadersInit = {}) => json({ error: message }, status, headers);
 const validToken = (value: unknown): value is string =>
   typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 const clean = (value: unknown, max = 500) =>
@@ -96,7 +96,7 @@ Deno.serve(async (req) => {
         getSettings(),
       ]);
       if (error) throw error;
-      if (!app || app.status !== "pending_loanee") return fail("Invalid, expired or already-used application link.", 404);
+      if (!app || app.status !== "pending_loanee") return fail("Invalid, expired or already-used application link.", 404, headers);
       return json({ application: app, settings }, 200, headers);
     }
 
@@ -104,7 +104,7 @@ Deno.serve(async (req) => {
       const { data: app, error } = await db.from("applications")
         .select("id,status").eq("loanee_token", token).maybeSingle();
       if (error) throw error;
-      if (!app || app.status !== "pending_loanee") return fail("Invalid or expired application link.", 404);
+      if (!app || app.status !== "pending_loanee") return fail("Invalid or expired application link.", 404, headers);
       const applicant = await findApplicant(body.identifiers ?? {});
       if (!applicant) return json({ applicant: null, previousGuarantor: null }, 200, headers);
       const { data: lastApp, error: lastError } = await db.from("applications")
@@ -133,9 +133,9 @@ Deno.serve(async (req) => {
       const { data: app, error: appError } = await db.from("applications")
         .select("id,status,applicant_id").eq("loanee_token", token).maybeSingle();
       if (appError) throw appError;
-      if (!app || app.status !== "pending_loanee") return fail("Invalid or already-submitted application link.", 404);
+      if (!app || app.status !== "pending_loanee") return fail("Invalid or already-submitted application link.", 404, headers);
       const form = body.form ?? {};
-      if (!clean(form.bvn, 40) && !clean(form.nin, 40)) return fail("Please provide at least your BVN or NIN.");
+      if (!clean(form.bvn, 40) && !clean(form.nin, 40)) return fail("Please provide at least your BVN or NIN.", headers);
       const applicantFields = {
         full_name: clean(form.full_name, 160), phone: clean(form.phone, 40),
         email: clean(form.email, 254).toLowerCase(), address: clean(form.address, 500),
@@ -143,7 +143,7 @@ Deno.serve(async (req) => {
         bank_name: clean(form.bank_name, 120), account_number: clean(form.account_number, 40),
         account_name: clean(form.account_name, 160),
       };
-      if (!applicantFields.full_name || !applicantFields.phone) return fail("Name and phone number are required.");
+      if (!applicantFields.full_name || !applicantFields.phone) return fail("Name and phone number are required.", headers);
       const existing = await findApplicant(applicantFields);
       let applicantId: string;
       if (existing) {
@@ -162,16 +162,16 @@ Deno.serve(async (req) => {
       const keep = body.keepGuarantor === true;
       if (keep) {
         const previousId = body.previousGuarantorId;
-        if (!validToken(previousId)) return fail("Please verify the previous guarantor again.");
+        if (!validToken(previousId)) return fail("Please verify the previous guarantor again.", headers);
         const { data: previous, error } = await db.from("guarantors")
           .select("id").eq("id", previousId).eq("applicant_id", applicantId).maybeSingle();
         if (error) throw error;
-        if (!previous) return fail("The previous guarantor could not be verified.");
+        if (!previous) return fail("The previous guarantor could not be verified.", headers);
         guarantorId = previous.id;
         consentToken = crypto.randomUUID();
       } else {
         const g = body.guarantor ?? {};
-        if (!clean(g.full_name, 160) || !clean(g.phone, 40)) return fail("Guarantor name and phone are required.");
+        if (!clean(g.full_name, 160) || !clean(g.phone, 40)) return fail("Guarantor name and phone are required.", headers);
         const { data, error } = await db.from("guarantors").insert({
           applicant_id: applicantId, full_name: clean(g.full_name, 160),
           phone: clean(g.phone, 40), email: clean(g.email, 254).toLowerCase(), relationship: "",
@@ -203,7 +203,7 @@ Deno.serve(async (req) => {
       if (regularError) throw regularError;
       const app = consent ?? regular;
       const consentOnly = Boolean(consent);
-      if (!app || app.status !== "pending_guarantor") return fail("Invalid, expired or already-used guarantor link.", 404);
+      if (!app || app.status !== "pending_guarantor") return fail("Invalid, expired or already-used guarantor link.", 404, headers);
       return json({ application: app, settings, consentOnly }, 200, headers);
     }
 
@@ -213,14 +213,14 @@ Deno.serve(async (req) => {
       const { data: app, error } = await db.from("applications")
         .select("id,status,guarantor_id").eq(tokenColumn, token).maybeSingle();
       if (error) throw error;
-      if (!app || app.status !== "pending_guarantor") return fail("Invalid or already-used guarantor link.", 404);
+      if (!app || app.status !== "pending_guarantor") return fail("Invalid or already-used guarantor link.", 404, headers);
       if (isConsent) {
         const { error: updateError } = await db.from("applications").update({ status: "pending_review" })
           .eq("id", app.id).eq("status", "pending_guarantor");
         if (updateError) throw updateError;
       } else {
         const form = body.form ?? {};
-        if (!clean(form.bvn, 40) && !clean(form.nin, 40)) return fail("Please provide at least your BVN or NIN.");
+        if (!clean(form.bvn, 40) && !clean(form.nin, 40)) return fail("Please provide at least your BVN or NIN.", headers);
         const { error: gError } = await db.from("guarantors").update({
           address: clean(form.address, 500), occupation: clean(form.occupation, 160),
           bvn: clean(form.bvn, 40), nin: clean(form.nin, 40),
@@ -231,7 +231,7 @@ Deno.serve(async (req) => {
           .eq("id", app.id).eq("status", "pending_guarantor");
         if (updateError) throw updateError;
       }
-      return json({ submitted: true });
+      return json({ submitted: true }, 200, headers);
     }
 
     return json({ error: "Unknown action." }, 400, headers);
