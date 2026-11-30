@@ -1,9 +1,9 @@
 -- DESTRUCTIVE: wipes all borrower, loan, finance and investor business records.
--- gammalobo / Supabase only.
+-- REGNUM / Supabase only.
 --
 -- BEFORE RUNNING:
 -- 1. Take a full Supabase backup and verify that it can be downloaded/restored.
--- 2. Confirm the Supabase project is the intended gammalobo project.
+-- 2. Confirm the Supabase project is the intended REGNUM production project.
 -- 3. Apply and verify the investor-accounting migration first.
 -- 4. Ensure no one is using the application while this runs.
 --
