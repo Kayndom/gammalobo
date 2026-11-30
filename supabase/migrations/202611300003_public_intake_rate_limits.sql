@@ -26,7 +26,6 @@ set search_path = ''
 as $$
 declare
   v_count integer;
-  v_started timestamptz;
   v_hash text;
 begin
   if p_token is null or length(p_token) > 64
@@ -38,6 +37,10 @@ begin
 
   v_hash := md5(p_token);
 
+  -- Keep the private throttle table bounded.
+  delete from private.public_intake_rate_limits
+  where window_started_at < now() - interval '2 days';
+
   insert into private.public_intake_rate_limits (
     token_hash, action, window_started_at, request_count
   ) values (
@@ -46,10 +49,10 @@ begin
   on conflict (token_hash, action) do update
   set
     request_count = case
-      when private.public_intake_rate_limits.window_started_at
+      when current_limit.window_started_at
            < now() - make_interval(secs => p_window_seconds)
         then 1
-      else private.public_intake_rate_limits.request_count + 1
+      else current_limit.request_count + 1
     end,
     window_started_at = case
       when private.public_intake_rate_limits.window_started_at
