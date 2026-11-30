@@ -81,6 +81,9 @@ declare
   ];
 begin
   foreach v_table in array v_tables loop
+    -- Policies do not protect a table unless row-level security is enabled.
+    execute format('alter table public.%I enable row level security', v_table);
+
     for v_policy in
       select policyname from pg_policies
       where schemaname = 'public' and tablename = v_table
