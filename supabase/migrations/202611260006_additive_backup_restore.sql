@@ -25,8 +25,8 @@ declare
   v_backup_audit_max bigint;
   v_sequence text;
 begin
-  if auth.uid() is null then
-    raise exception 'An authenticated administrator must be signed in to restore a backup';
+  if auth.uid() is distinct from '04fd21b1-1c2e-4f4a-8087-781b5943695f'::uuid then
+    raise exception 'Only the authorised REGNUM administrator can restore a backup';
   end if;
 
   if p_backup->>'format' <> 'REGNUM_COMPLETE_APP_DATA_BACKUP'
