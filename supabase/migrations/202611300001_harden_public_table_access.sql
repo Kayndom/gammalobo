@@ -1,59 +1,74 @@
 -- REGNUM public-data access hardening.
 --
 -- IMPORTANT DEPLOYMENT ORDER:
--- 1. Deploy the token-scoped public-intake Edge Function.
--- 2. Deploy the frontend changes so /apply, /guarantor and /consent use that function.
--- 3. Test borrower and guarantor links end-to-end on a non-production project.
--- 4. Only then apply this migration to the production database.
+-- 1. Deploy and test token-scoped public-intake Edge Functions.
+-- 2. Update borrower and guarantor forms to use those functions only.
+-- 3. Test the complete public and admin workflows on a non-production project.
+-- 4. Only then apply this migration to production.
 --
--- This migration does not modify or delete business rows. It removes direct
--- unauthenticated table access and keeps authenticated workspace access.
--- Public invitation workflows must go through the Edge Function, which
--- validates the relevant one-time/bearer token and returns only required fields.
+-- This migration does not modify or delete business rows.
+-- The sole administrator is explicitly allowlisted by Supabase Auth UUID.
+-- Public invitation workflows must go through token-validating Edge Functions.
 
 begin;
 
--- Remove broad grants inherited directly or through PUBLIC.
+-- Private allowlist: never directly accessible through the Data API.
+create schema if not exists private;
+revoke all on schema private from public, anon, authenticated;
+
+create table if not exists private.regnum_admins (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  created_at timestamptz not null default now()
+);
+revoke all on table private.regnum_admins from public, anon, authenticated;
+
+-- Register the one currently authorised administrator.
+insert into private.regnum_admins (user_id)
+values ('04fd21b1-1c2e-4f4a-8087-781b5943695f'::uuid)
+on conflict (user_id) do nothing;
+
+-- RLS helper. SECURITY DEFINER is required because the allowlist is private.
+create or replace function public.is_regnum_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (
+    select 1
+    from private.regnum_admins a
+    where a.user_id = (select auth.uid())
+  );
+$$;
+
+revoke all on function public.is_regnum_admin() from public, anon;
+grant execute on function public.is_regnum_admin() to authenticated, service_role;
+
+-- Remove all direct anonymous and inherited PUBLIC table privileges.
 revoke all on table
-  public.applicants,
-  public.applications,
-  public.guarantors,
-  public.loans,
-  public.instalments,
-  public.loan_logs,
-  public.rollovers,
-  public.capital_injections,
-  public.profit_withdrawals,
-  public.investors,
-  public.investments,
-  public.investor_accruals,
-  public.investor_payments,
-  public.settings,
-  public.audit_logs
+  public.applicants, public.applications, public.guarantors,
+  public.loans, public.instalments, public.loan_logs, public.rollovers,
+  public.capital_injections, public.profit_withdrawals,
+  public.investors, public.investments, public.investor_accruals,
+  public.investor_payments, public.settings, public.audit_logs
 from anon, public;
 
--- Admin workspace uses the authenticated Supabase session.
+-- Authenticated clients retain table privileges, but RLS below limits them
+-- to the explicitly allowlisted administrator.
 grant select, insert, update, delete on table
-  public.applicants,
-  public.applications,
-  public.guarantors,
-  public.loans,
-  public.instalments,
-  public.loan_logs,
-  public.rollovers,
-  public.capital_injections,
-  public.profit_withdrawals,
-  public.investors,
-  public.investments,
-  public.investor_accruals,
+  public.applicants, public.applications, public.guarantors,
+  public.loans, public.instalments, public.loan_logs, public.rollovers,
+  public.capital_injections, public.profit_withdrawals,
+  public.investors, public.investments, public.investor_accruals,
   public.investor_payments
 to authenticated;
 
 grant select, update on table public.settings to authenticated;
 grant select on table public.audit_logs to authenticated;
 
--- Replace every existing policy on these tables. In particular, remove
--- permissive PUBLIC policies: permissive policies combine with OR.
+-- Remove every existing policy on the audited business tables. Permissive
+-- policies OR together, so leaving even one PUBLIC policy would be unsafe.
 do $$
 declare
   v_table text;
@@ -67,8 +82,7 @@ declare
 begin
   foreach v_table in array v_tables loop
     for v_policy in
-      select policyname
-      from pg_policies
+      select policyname from pg_policies
       where schemaname = 'public' and tablename = v_table
     loop
       execute format('drop policy %I on public.%I', v_policy.policyname, v_table);
@@ -77,8 +91,7 @@ begin
 end;
 $$;
 
--- Authenticated administrator policies. The app currently has no public
--- sign-up route; access still requires a valid Supabase Auth session.
+-- Admin-only policies for operational and financial tables.
 do $$
 declare
   v_table text;
@@ -90,24 +103,24 @@ declare
 begin
   foreach v_table in array v_tables loop
     execute format(
-      'create policy %I on public.%I for all to authenticated using (auth.uid() is not null) with check (auth.uid() is not null)',
-      v_table || '_authenticated_access', v_table
+      'create policy %I on public.%I for all to authenticated using ((select public.is_regnum_admin())) with check ((select public.is_regnum_admin()))',
+      v_table || '_regnum_admin_only', v_table
     );
   end loop;
 end;
 $$;
 
-create policy settings_authenticated_read
+create policy settings_regnum_admin_read
   on public.settings for select to authenticated
-  using (auth.uid() is not null);
+  using ((select public.is_regnum_admin()));
 
-create policy settings_authenticated_update
+create policy settings_regnum_admin_update
   on public.settings for update to authenticated
-  using (auth.uid() is not null)
-  with check (auth.uid() is not null);
+  using ((select public.is_regnum_admin()))
+  with check ((select public.is_regnum_admin()));
 
-create policy audit_logs_authenticated_read
+create policy audit_logs_regnum_admin_read
   on public.audit_logs for select to authenticated
-  using (auth.uid() is not null);
+  using ((select public.is_regnum_admin()));
 
 commit;
