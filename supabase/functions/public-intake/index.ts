@@ -136,7 +136,8 @@ Deno.serve(async (req) => {
         .select("guarantors(id)")
         .eq("applicant_id", applicant.id).order("created_at", { ascending: false }).limit(1).maybeSingle();
       if (lastError) throw lastError;
-      const previous = lastApp?.guarantors;
+      const previousRelation = lastApp?.guarantors;
+      const previous = Array.isArray(previousRelation) ? previousRelation[0] : previousRelation;
       // The borrower only needs to identify the previous guarantor and choose
       // whether to request consent again. Never return the guarantor's identity
       // numbers, address, occupation or other sensitive profile fields here.
