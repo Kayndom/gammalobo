@@ -1,4 +1,4 @@
--- READ-ONLY SCHEMA AUDIT for the existing gammalobo Supabase project.
+-- READ-ONLY SCHEMA AUDIT for the REGNUM Supabase project.
 -- Run this in Supabase SQL Editor and share the single JSON result.
 -- It does not read customer rows, change data, or modify permissions.
 
