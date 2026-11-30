@@ -135,7 +135,7 @@ Deno.serve(async (req) => {
       if (appError) throw appError;
       if (!app || app.status !== "pending_loanee") return fail("Invalid or already-submitted application link.", 404, headers);
       const form = body.form ?? {};
-      if (!clean(form.bvn, 40) && !clean(form.nin, 40)) return fail("Please provide at least your BVN or NIN.", headers);
+      if (!clean(form.bvn, 40) && !clean(form.nin, 40)) return fail("Please provide at least your BVN or NIN.", 400, headers);
       const applicantFields = {
         full_name: clean(form.full_name, 160), phone: clean(form.phone, 40),
         email: clean(form.email, 254).toLowerCase(), address: clean(form.address, 500),
@@ -143,7 +143,7 @@ Deno.serve(async (req) => {
         bank_name: clean(form.bank_name, 120), account_number: clean(form.account_number, 40),
         account_name: clean(form.account_name, 160),
       };
-      if (!applicantFields.full_name || !applicantFields.phone) return fail("Name and phone number are required.", headers);
+      if (!applicantFields.full_name || !applicantFields.phone) return fail("Name and phone number are required.", 400, headers);
       const existing = await findApplicant(applicantFields);
       let applicantId: string;
       if (existing) {
@@ -162,16 +162,16 @@ Deno.serve(async (req) => {
       const keep = body.keepGuarantor === true;
       if (keep) {
         const previousId = body.previousGuarantorId;
-        if (!validToken(previousId)) return fail("Please verify the previous guarantor again.", headers);
+        if (!validToken(previousId)) return fail("Please verify the previous guarantor again.", 400, headers);
         const { data: previous, error } = await db.from("guarantors")
           .select("id").eq("id", previousId).eq("applicant_id", applicantId).maybeSingle();
         if (error) throw error;
-        if (!previous) return fail("The previous guarantor could not be verified.", headers);
+        if (!previous) return fail("The previous guarantor could not be verified.", 400, headers);
         guarantorId = previous.id;
         consentToken = crypto.randomUUID();
       } else {
         const g = body.guarantor ?? {};
-        if (!clean(g.full_name, 160) || !clean(g.phone, 40)) return fail("Guarantor name and phone are required.", headers);
+        if (!clean(g.full_name, 160) || !clean(g.phone, 40)) return fail("Guarantor name and phone are required.", 400, headers);
         const { data, error } = await db.from("guarantors").insert({
           applicant_id: applicantId, full_name: clean(g.full_name, 160),
           phone: clean(g.phone, 40), email: clean(g.email, 254).toLowerCase(), relationship: "",
@@ -220,7 +220,7 @@ Deno.serve(async (req) => {
         if (updateError) throw updateError;
       } else {
         const form = body.form ?? {};
-        if (!clean(form.bvn, 40) && !clean(form.nin, 40)) return fail("Please provide at least your BVN or NIN.", headers);
+        if (!clean(form.bvn, 40) && !clean(form.nin, 40)) return fail("Please provide at least your BVN or NIN.", 400, headers);
         const { error: gError } = await db.from("guarantors").update({
           address: clean(form.address, 500), occupation: clean(form.occupation, 160),
           bvn: clean(form.bvn, 40), nin: clean(form.nin, 40),
