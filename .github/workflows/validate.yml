@@ -3,6 +3,7 @@ name: Validate gammalobo
 on:
   push:
     branches:
+      - main
       - security/public-intake-hardening
   pull_request:
 
