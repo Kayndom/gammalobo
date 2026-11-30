@@ -90,7 +90,7 @@ Deno.serve(async (req) => {
       const applicant = await findApplicant(body.identifiers ?? {});
       if (!applicant) return json({ applicant: null, previousGuarantor: null });
       const { data: lastApp, error: lastError } = await db.from("applications")
-        .select("guarantors(id,full_name,phone,email,address,occupation,bvn,nin,relationship)")
+        .select("guarantors(id,full_name,phone,email,relationship)")
         .eq("applicant_id", applicant.id).order("created_at", { ascending: false }).limit(1).maybeSingle();
       if (lastError) throw lastError;
       const previous = lastApp?.guarantors;
@@ -104,7 +104,11 @@ Deno.serve(async (req) => {
         email: previous.email,
         relationship: previous.relationship,
       } : null;
-      return json({ applicant, previousGuarantor });
+      // Do not disclose an applicant's stored contact, address, bank or
+      // identity details to an unauthenticated caller. The form already has
+      // the identifiers the applicant supplied and will ask them to review
+      // and re-enter the remaining details.
+      return json({ applicant: { id: applicant.id }, previousGuarantor });
     }
 
     if (action === "application.submit") {
