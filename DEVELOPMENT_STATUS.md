@@ -1,4 +1,4 @@
-# gammalobo development status
+# REGNUM Management System development status
 
 This is a tested application build on the development branch, not yet a production release.
 
