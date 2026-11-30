@@ -3,8 +3,11 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 // Configure PUBLIC_APP_ORIGIN as a comma-separated list of exact trusted
 // frontend origins (for example, the production URL and a staging URL).
 // There is deliberately no wildcard fallback.
-const allowedOrigins = (Deno.env.get("PUBLIC_APP_ORIGIN") ?? "")
+const configuredOrigins = (Deno.env.get("PUBLIC_APP_ORIGIN") ?? "")
   .split(",").map((value) => value.trim()).filter(Boolean);
+const allowedOrigins = configuredOrigins.length
+  ? configuredOrigins
+  : ["https://regnum.vercel.app", "https://gammalobo-regnum.vercel.app"];
 
 function corsHeaders(origin: string) {
   return {
