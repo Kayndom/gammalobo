@@ -3,10 +3,8 @@ name: Validate gammalobo
 on:
   push:
     branches:
-      - feature/finance-investors-reset
+      - security/public-intake-hardening
   pull_request:
-    branches:
-      - main
 
 jobs:
   build-and-lint:
@@ -20,3 +18,12 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run build
+
+  edge-function-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - run: deno check supabase/functions/public-intake/index.ts
