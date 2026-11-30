@@ -7,7 +7,7 @@ const configuredOrigins = (Deno.env.get("PUBLIC_APP_ORIGIN") ?? "")
   .split(",").map((value) => value.trim()).filter(Boolean);
 const allowedOrigins = configuredOrigins.length
   ? configuredOrigins
-  : ["https://regnum.vercel.app", "https://gammalobo-regnum.vercel.app"];
+  : ["https://regnum.vercel.app", "https://regnum-management-system-regnum.vercel.app"];
 
 function corsHeaders(origin: string) {
   return {
