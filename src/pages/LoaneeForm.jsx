@@ -24,13 +24,15 @@ export default function LoaneeForm() {
 
   useEffect(() => {
     async function fetchData() {
-      const { data: settingsData } = await supabase.from('settings').select('*').single()
-      if (settingsData) setSettings(settingsData)
-      const { data: appData } = await supabase
-        .from('applications')
-        .select('custom_interest_rate, custom_duration_days')
-        .eq('loanee_token', token).single()
-      if (appData) setApplicationData(appData)
+      const { data, error: requestError } = await supabase.functions.invoke('public-intake', {
+        body: { action: 'application.load', token },
+      })
+      if (requestError || data?.error) {
+        setError(data?.error || 'Invalid or expired application link.')
+        return
+      }
+      setSettings(data.settings || null)
+      setApplicationData(data.application || null)
     }
     fetchData()
   }, [token])
@@ -59,41 +61,16 @@ export default function LoaneeForm() {
     setVerifiedApplicantId(null)
 
     try {
-      const matches = new Map()
-      for (const [field, value] of identifiers) {
-        const queryValue = field === 'email' ? value : value
-        const { data, error: lookupError } = await supabase
-          .from('applicants')
-          .select('*')
-          .eq(field, queryValue)
-          .neq('full_name', 'Pending')
-          .limit(2)
-
-        if (lookupError) throw lookupError
-        for (const applicant of data || []) matches.set(applicant.id, applicant)
-      }
-
-      if (matches.size > 1) {
-        setError('These details match more than one applicant record. Please contact REGNUM for assistance. No existing details have been loaded.')
-        setDetected(false)
-        setIsReturning(false)
-        setDetecting(false)
-        return
-      }
-
-      const existing = [...matches.values()][0]
+      const { data, error: requestError } = await supabase.functions.invoke('public-intake', {
+        body: {
+          action: 'application.detect',
+          token,
+          identifiers: { phone: form.phone, bvn: form.bvn, nin: form.nin, email: form.email },
+        },
+      })
+      if (requestError || data?.error) throw new Error(data?.error || requestError?.message)
+      const existing = data.applicant
       if (existing) {
-        const conflictingIdentifier = identifiers.some(([field, value]) => {
-          const stored = String(existing[field] || '').trim().toLowerCase()
-          return stored && stored !== value.trim().toLowerCase()
-        })
-        if (conflictingIdentifier) {
-          setError('Some of the details entered do not agree with the existing record. Please check your information or contact REGNUM for assistance. No existing details have been loaded.')
-          setDetected(false)
-          setIsReturning(false)
-          setDetecting(false)
-          return
-        }
         setVerifiedApplicantId(existing.id)
         setForm(prev => ({
           ...prev,
@@ -108,26 +85,13 @@ export default function LoaneeForm() {
           account_number: existing.account_number || prev.account_number,
           account_name: existing.account_name || prev.account_name,
         }))
-
-        const { data: lastApp, error: lastAppError } = await supabase
-          .from('applications')
-          .select('*, guarantors(*)')
-          .eq('applicant_id', existing.id)
-          .order('created_at', { ascending: false })
-          .limit(1)
-          .maybeSingle()
-
-        if (lastAppError) throw lastAppError
-        setPreviousGuarantor(lastApp?.guarantors || null)
+        setPreviousGuarantor(data.previousGuarantor || null)
         setIsReturning(true)
-        await supabase.from('applications')
-          .update({ is_returning_loanee: true })
-          .eq('loanee_token', token)
       } else {
-        setIsReturning(false)
+        setVerifiedApplicantId(null)
         setPreviousGuarantor(null)
+        setIsReturning(false)
       }
-
       setDetected(true)
     } catch (err) {
       console.error(err)
@@ -163,70 +127,22 @@ export default function LoaneeForm() {
     }
 
     try {
-      const { data: application, error: appError } = await supabase
-        .from('applications').select('*, applicants(*)')
-        .eq('loanee_token', token).single()
-
-      if (appError || !application) { setError('Invalid or expired application link.'); setLoading(false); return }
-      if (!application.status) { setError('Invalid application.'); setLoading(false); return }
-      if (application.status === 'cancelled') { setError('This application has been cancelled.'); setLoading(false); return }
-      if (application.status !== 'pending_loanee') { setError('This application has already been submitted.'); setLoading(false); return }
-
-      // Never perform a second fuzzy or OR-based identity search at submit.
-      // Use only the applicant explicitly verified in the initial check.
-      const applicantId = verifiedApplicantId || application.applicant_id
-      const applicantFields = {
-        full_name: form.full_name, phone: form.phone, email: form.email,
-        address: form.address, occupation: form.occupation, bvn: form.bvn,
-        nin: form.nin, bank_name: form.bank_name,
-        account_number: form.account_number, account_name: form.account_name,
-      }
-
-      const { error: applicantUpdateError } = await supabase
-        .from('applicants')
-        .update(applicantFields)
-        .eq('id', applicantId)
-      if (applicantUpdateError) throw applicantUpdateError
-
-      if (application.applicant_id !== applicantId) {
-        const { error: linkError } = await supabase
-          .from('applications')
-          .update({ applicant_id: applicantId })
-          .eq('id', application.id)
-        if (linkError) throw linkError
-      }
-
-      if (isReturning && keepGuarantor && previousGuarantor) {
-        const consentToken = crypto.randomUUID()
-        await supabase.from('applications').update({
-          status: 'pending_guarantor',
-          applicant_id: applicantId,
-          guarantor_id: previousGuarantor.id,
-          guarantor_consent_token: consentToken,
-          keep_guarantor: true,
-          is_returning_loanee: true,
-        }).eq('id', application.id)
-      } else {
-        const guarantorToken = crypto.randomUUID()
-        const { data: guarantor, error: guarantorError } = await supabase
-          .from('guarantors').insert({
-            applicant_id: applicantId,
+      const keep = isReturning && keepGuarantor && Boolean(previousGuarantor)
+      const { data, error: requestError } = await supabase.functions.invoke('public-intake', {
+        body: {
+          action: 'application.submit',
+          token,
+          form,
+          keepGuarantor: keep,
+          previousGuarantorId: keep ? previousGuarantor.id : null,
+          guarantor: {
             full_name: form.guarantor_name,
             phone: form.guarantor_phone,
             email: form.guarantor_email,
-            relationship: '',
-          }).select().single()
-        if (guarantorError) throw guarantorError
-        await supabase.from('applications').update({
-          status: 'pending_guarantor',
-          applicant_id: applicantId,
-          guarantor_id: guarantor.id,
-          guarantor_token: guarantorToken,
-          keep_guarantor: false,
-          is_returning_loanee: isReturning,
-        }).eq('id', application.id)
-      }
-
+          },
+        },
+      })
+      if (requestError || data?.error) throw new Error(data?.error || requestError?.message)
       setSubmitted(true)
     } catch (err) {
       setError('Something went wrong. Please try again.')
