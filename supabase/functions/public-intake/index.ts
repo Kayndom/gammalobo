@@ -133,20 +133,14 @@ Deno.serve(async (req) => {
       const applicant = await findApplicant(body.identifiers ?? {});
       if (!applicant) return json({ applicant: null, previousGuarantor: null }, 200, headers);
       const { data: lastApp, error: lastError } = await db.from("applications")
-        .select("guarantors(id,full_name,phone,email,relationship)")
+        .select("guarantors(id)")
         .eq("applicant_id", applicant.id).order("created_at", { ascending: false }).limit(1).maybeSingle();
       if (lastError) throw lastError;
       const previous = lastApp?.guarantors;
       // The borrower only needs to identify the previous guarantor and choose
       // whether to request consent again. Never return the guarantor's identity
       // numbers, address, occupation or other sensitive profile fields here.
-      const previousGuarantor = previous ? {
-        id: previous.id,
-        full_name: previous.full_name,
-        phone: previous.phone,
-        email: previous.email,
-        relationship: previous.relationship,
-      } : null;
+      const previousGuarantor = previous ? { id: previous.id } : null;
       // Do not disclose an applicant's stored contact, address, bank or
       // identity details to an unauthenticated caller. The form already has
       // the identifiers the applicant supplied and will ask them to review
@@ -177,7 +171,7 @@ Deno.serve(async (req) => {
     if (action === "guarantor.load") {
       const [{ data: consent, error: consentError }, { data: regular, error: regularError }, settings] = await Promise.all([
         db.from("applications").select(
-          "id,status,loan_amount_requested,custom_interest_rate,custom_duration_days,applicants(full_name,phone),guarantors(id,full_name,phone,email,address,occupation,bvn,nin,relationship)",
+          "id,status,loan_amount_requested,custom_interest_rate,custom_duration_days,applicants(full_name,phone),guarantors(id)",
         ).eq("guarantor_consent_token", token).maybeSingle(),
         db.from("applications").select(
           "id,status,loan_amount_requested,custom_interest_rate,custom_duration_days,applicants(full_name,phone),guarantors(id,full_name,phone,email,address,occupation,bvn,nin,relationship)",
