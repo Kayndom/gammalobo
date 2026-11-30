@@ -192,7 +192,7 @@ export default function LoaneeForm() {
         {isReturning && (
           <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 mb-6">
             <p className="text-blue-800 text-sm font-bold">👋 Welcome back!</p>
-            <p className="text-blue-700 text-xs mt-1">We found your previous details and pre-filled the form. Please review and update anything that has changed.</p>
+            <p className="text-blue-700 text-xs mt-1">We matched your details to an existing REGNUM record. For your privacy, please enter your information again and review it carefully.</p>
           </div>
         )}
 
