@@ -34,6 +34,15 @@ const validToken = (value: unknown): value is string =>
 const clean = (value: unknown, max = 500) =>
   typeof value === "string" ? value.trim().slice(0, max) : "";
 
+const actionLimits: Record<string, number> = {
+  "application.load": 20,
+  "application.detect": 8,
+  "application.submit": 3,
+  "guarantor.load": 20,
+  "guarantor.submit": 3,
+  "guarantor.consent": 3,
+};
+
 async function getSettings() {
   const { data, error } = await db.from("settings").select(
     "business_name,standard_interest_rate,loan_duration_days,penalty_interest_rate,repayment_account_name,repayment_bank,repayment_account_no",
@@ -87,6 +96,22 @@ Deno.serve(async (req) => {
     const action = clean(body?.action, 40);
     const token = body?.token;
     if (!validToken(token)) return json({ error: "Invalid or expired invitation link." }, 404, headers);
+
+    const actionLimit = actionLimits[action];
+    if (actionLimit) {
+      const { data: allowed, error: limitError } = await db.rpc("consume_public_intake_rate_limit", {
+        p_token: token,
+        p_action: action,
+        p_limit: actionLimit,
+        p_window_seconds: 600,
+      });
+      if (limitError) throw limitError;
+      if (allowed !== true) return json(
+        { error: "Too many attempts. Please wait a few minutes and try again." },
+        429,
+        headers,
+      );
+    }
 
     if (action === "application.load") {
       const [{ data: app, error }, settings] = await Promise.all([
