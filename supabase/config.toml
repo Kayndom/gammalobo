@@ -1,0 +1,5 @@
+# Supabase CLI configuration for REGNUM.
+# Public borrower/guarantor links authenticate with high-entropy invitation
+# tokens inside the Edge Function, not with Supabase user JWTs.
+[functions.public-intake]
+verify_jwt = false
