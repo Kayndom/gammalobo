@@ -1,4 +1,4 @@
--- Investor accounting for gammalobo.
+-- Investor accounting for REGNUM.
 -- Apply after a verified database backup. Existing borrower/guarantor security policies are unchanged.
 -- Investor funds are liabilities, not owner capital or business revenue.
 
