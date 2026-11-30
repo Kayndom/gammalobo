@@ -41,7 +41,7 @@ begin
   delete from private.public_intake_rate_limits
   where window_started_at < now() - interval '2 days';
 
-  insert into private.public_intake_rate_limits (
+  insert into private.public_intake_rate_limits as current_limit (
     token_hash, action, window_started_at, request_count
   ) values (
     v_hash, p_action, now(), 1
@@ -55,7 +55,7 @@ begin
       else current_limit.request_count + 1
     end,
     window_started_at = case
-      when private.public_intake_rate_limits.window_started_at
+      when current_limit.window_started_at
            < now() - make_interval(secs => p_window_seconds)
         then now()
       else private.public_intake_rate_limits.window_started_at
