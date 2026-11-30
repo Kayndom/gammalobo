@@ -296,8 +296,8 @@ export default function LoaneeForm() {
                   <div className="mb-4">
                     <div className="bg-gray-50 rounded-xl p-4 mb-4">
                       <p className="text-xs text-gray-500 mb-1">Previous Guarantor</p>
-                      <p className="text-sm font-bold text-gray-800">{previousGuarantor.full_name}</p>
-                      <p className="text-xs text-gray-500">{previousGuarantor.phone}</p>
+                      <p className="text-sm font-medium text-gray-800">A previous guarantor is on file.</p>
+                      <p className="text-xs text-gray-500">If you keep them, they will receive a fresh consent request.</p>
                     </div>
                     <p className="text-sm font-medium text-gray-700 mb-3">What would you like to do with your guarantor?</p>
                     <div className="flex gap-3">
