@@ -20,47 +20,24 @@ export default function GuarantorForm() {
 
   useEffect(() => {
     async function fetchData() {
-      const { data: settingsData } = await supabase.from('settings').select('*').single()
-      if (settingsData) setSettings(settingsData)
-
-      // Check if this is a consent-only token (returning loanee keeping guarantor)
-      const { data: consentApp } = await supabase
-        .from('applications')
-        .select('*, applicants(*), guarantors(*)')
-        .eq('guarantor_consent_token', token)
-        .single()
-
-      if (consentApp) {
-        setIsConsentOnly(true)
-        setAppInfo(consentApp)
-        setApplicationData(consentApp)
-        setGuarantorData(consentApp.guarantors)
+      const { data, error: requestError } = await supabase.functions.invoke('public-intake', {
+        body: { action: 'guarantor.load', token },
+      })
+      if (requestError || data?.error) {
+        setError(data?.error || 'Invalid or expired guarantor link.')
         setLoading(false)
         return
       }
-
-      // Regular guarantor form
-      const { data: appData } = await supabase
-        .from('applications')
-        .select('*, applicants(*), guarantors(*)')
-        .eq('guarantor_token', token)
-        .single()
-
-      if (appData) {
-        setApplicationData(appData)
-        setAppInfo(appData)
-        setGuarantorData(appData.guarantors)
-        if (appData.guarantors) {
-          setForm(prev => ({
-            ...prev,
-            address: appData.guarantors.address || '',
-            occupation: appData.guarantors.occupation || '',
-            bvn: appData.guarantors.bvn || '',
-            nin: appData.guarantors.nin || '',
-            relationship: appData.guarantors.relationship || '',
-          }))
-        }
-      }
+      setSettings(data.settings || null)
+      setApplicationData(data.application || null)
+      setAppInfo(data.application || null)
+      setGuarantorData(data.application?.guarantors || null)
+      setIsConsentOnly(Boolean(data.consentOnly))
+      const g = data.application?.guarantors
+      if (g) setForm(prev => ({
+        ...prev, address: g.address || '', occupation: g.occupation || '',
+        bvn: g.bvn || '', nin: g.nin || '', relationship: g.relationship || '',
+      }))
       setLoading(false)
     }
     fetchData()
@@ -73,10 +50,10 @@ export default function GuarantorForm() {
   async function handleConsentSubmit() {
     setSubmitting(true)
     setError('')
-    try {
-      await supabase.from('applications')
-        .update({ status: 'pending_review' })
-        .eq('id', appInfo.id)
+    const { data, error: requestError } = await supabase.functions.invoke('public-intake', {
+      body: { action: 'guarantor.consent', token },
+    })
+    if (requestError || data?.error) throw new Error(data?.error || requestError?.message)
       setSubmitted(true)
     } catch (err) {
       setError('Something went wrong. Please try again.')
@@ -94,24 +71,10 @@ export default function GuarantorForm() {
       return
     }
 
-    try {
-      const { data: application, error: appError } = await supabase
-        .from('applications').select('*, guarantors(*)')
-        .eq('guarantor_token', token).single()
-
-      if (appError || !application) { setError('Invalid or expired guarantor link.'); setSubmitting(false); return }
-      if (application.status !== 'pending_guarantor') { setError('This guarantor form has already been submitted.'); setSubmitting(false); return }
-
-      await supabase.from('guarantors').update({
-        address: form.address, occupation: form.occupation,
-        bvn: form.bvn, nin: form.nin, relationship: form.relationship,
-        submitted_at: new Date().toISOString(),
-      }).eq('id', application.guarantor_id)
-
-      await supabase.from('applications')
-        .update({ status: 'pending_review' })
-        .eq('id', application.id)
-
+    const { data, error: requestError } = await supabase.functions.invoke('public-intake', {
+      body: { action: 'guarantor.submit', token, form },
+    })
+    if (requestError || data?.error) throw new Error(data?.error || requestError?.message)
       setSubmitted(true)
     } catch (err) {
       setError('Something went wrong. Please try again.')
