@@ -130,63 +130,23 @@ Deno.serve(async (req) => {
     }
 
     if (action === "application.submit") {
-      const { data: app, error: appError } = await db.from("applications")
-        .select("id,status,applicant_id").eq("loanee_token", token).maybeSingle();
-      if (appError) throw appError;
-      if (!app || app.status !== "pending_loanee") return fail("Invalid or already-submitted application link.", 404, headers);
       const form = body.form ?? {};
-      if (!clean(form.bvn, 40) && !clean(form.nin, 40)) return fail("Please provide at least your BVN or NIN.", 400, headers);
-      const applicantFields = {
-        full_name: clean(form.full_name, 160), phone: clean(form.phone, 40),
-        email: clean(form.email, 254).toLowerCase(), address: clean(form.address, 500),
-        occupation: clean(form.occupation, 160), bvn: clean(form.bvn, 40), nin: clean(form.nin, 40),
-        bank_name: clean(form.bank_name, 120), account_number: clean(form.account_number, 40),
-        account_name: clean(form.account_name, 160),
-      };
-      if (!applicantFields.full_name || !applicantFields.phone) return fail("Name and phone number are required.", 400, headers);
-      const existing = await findApplicant(applicantFields);
-      let applicantId: string;
-      if (existing) {
-        applicantId = String(existing.id);
-        const { error } = await db.from("applicants").update(applicantFields).eq("id", applicantId);
-        if (error) throw error;
-      } else {
-        const { data, error } = await db.from("applicants").insert(applicantFields).select("id").single();
-        if (error) throw error;
-        applicantId = data.id;
-      }
-
-      let guarantorId: string | null = null;
-      let guarantorToken: string | null = null;
-      let consentToken: string | null = null;
+      if (typeof form !== "object" || Array.isArray(form)) return fail("Application details are required.", 400, headers);
       const keep = body.keepGuarantor === true;
-      if (keep) {
-        const previousId = body.previousGuarantorId;
-        if (!validToken(previousId)) return fail("Please verify the previous guarantor again.", 400, headers);
-        const { data: previous, error } = await db.from("guarantors")
-          .select("id").eq("id", previousId).eq("applicant_id", applicantId).maybeSingle();
-        if (error) throw error;
-        if (!previous) return fail("The previous guarantor could not be verified.", 400, headers);
-        guarantorId = previous.id;
-        consentToken = crypto.randomUUID();
-      } else {
-        const g = body.guarantor ?? {};
-        if (!clean(g.full_name, 160) || !clean(g.phone, 40)) return fail("Guarantor name and phone are required.", 400, headers);
-        const { data, error } = await db.from("guarantors").insert({
-          applicant_id: applicantId, full_name: clean(g.full_name, 160),
-          phone: clean(g.phone, 40), email: clean(g.email, 254).toLowerCase(), relationship: "",
-        }).select("id").single();
-        if (error) throw error;
-        guarantorId = data.id;
-        guarantorToken = crypto.randomUUID();
-      }
-      const update = await db.from("applications").update({
-        applicant_id: applicantId, guarantor_id: guarantorId, status: "pending_guarantor",
-        guarantor_token: guarantorToken, guarantor_consent_token: consentToken,
-        keep_guarantor: keep, is_returning_loanee: Boolean(existing),
-      }).eq("id", app.id).eq("status", "pending_loanee");
-      if (update.error) throw update.error;
-      return json({ submitted: true }, 200, headers);
+      const previousId = keep ? body.previousGuarantorId : null;
+      if (keep && !validToken(previousId)) return fail("Please verify the previous guarantor again.", 400, headers);
+
+      // One Postgres transaction creates/updates the applicant and guarantor,
+      // then advances the invitation. A failure rolls back every write.
+      const { data, error } = await db.rpc("submit_public_application", {
+        p_token: token,
+        p_form: form,
+        p_keep_guarantor: keep,
+        p_previous_guarantor_id: previousId,
+        p_guarantor: body.guarantor ?? {},
+      });
+      if (error) throw error;
+      return json(data ?? { submitted: true }, 200, headers);
     }
 
     if (action === "guarantor.load") {
