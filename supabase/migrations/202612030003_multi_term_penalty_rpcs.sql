@@ -183,3 +183,153 @@ revoke all on function public.set_multi_term_penalty_policy(uuid,text,numeric,nu
 revoke all on function public.accrue_multi_term_penalties(uuid,date) from public, anon;
 grant execute on function public.set_multi_term_penalty_policy(uuid,text,numeric,numeric,integer,numeric) to authenticated;
 grant execute on function public.accrue_multi_term_penalties(uuid,date) to authenticated;
+
+-- Backdated payments and waivers are reconciled by appending correction entries,
+-- never by editing the original penalty ledger.
+create or replace function public.waive_multi_term_penalty(
+  p_entry_id uuid,
+  p_amount numeric,
+  p_reason text
+) returns uuid
+language plpgsql
+security invoker
+set search_path = public
+as $$
+declare
+  v_entry public.loan_penalty_entries%rowtype;
+  v_remaining numeric(14,2);
+  v_waiver_id uuid;
+begin
+  if auth.uid() is null or not public.is_regnum_admin() then
+    raise exception 'Administrator access required';
+  end if;
+  if p_amount is null or p_amount <= 0 or nullif(trim(p_reason),'') is null then
+    raise exception 'Enter a positive waiver amount and reason';
+  end if;
+  select * into v_entry from public.loan_penalty_entries
+  where id = p_entry_id and entry_type in ('accrual','adjustment')
+  for update;
+  if not found then raise exception 'Penalty entry not found'; end if;
+
+  select greatest(0, sum(amount)) into v_remaining
+  from public.loan_penalty_entries
+  where term_instalment_id = v_entry.term_instalment_id;
+  if p_amount > coalesce(v_remaining,0) then
+    raise exception 'Waiver exceeds the remaining penalty on this instalment';
+  end if;
+
+  insert into public.loan_penalty_entries (
+    loan_id, term_instalment_id, entry_type, amount,
+    effective_date, description, metadata, created_by
+  ) values (
+    v_entry.loan_id, v_entry.term_instalment_id, 'waiver', -round(p_amount,2),
+    current_date, 'Penalty waived: ' || trim(p_reason),
+    jsonb_build_object('waived_entry_id',p_entry_id,'reason',trim(p_reason)),
+    auth.uid()
+  ) returning id into v_waiver_id;
+
+  insert into public.loan_logs (loan_id, activity_type, description, amount, balance_after)
+  select v_entry.loan_id, 'penalty_waiver',
+    'Penalty waiver of ₦' || to_char(round(p_amount,2),'FM999,999,999,990.00') || ': ' || trim(p_reason),
+    -round(p_amount,2),
+    coalesce(sum(e.amount),0)
+  from public.loan_penalty_entries e where e.loan_id = v_entry.loan_id;
+  return v_waiver_id;
+end;
+$$;
+
+create or replace function public.create_multi_term_rollover_request(
+  p_loan_id uuid,
+  p_consent_token_hash text,
+  p_structure text,
+  p_term_months integer,
+  p_interest_rate numeric
+) returns jsonb
+language plpgsql
+security invoker
+set search_path = public
+as $$
+declare
+  v_loan public.loans%rowtype;
+  v_number integer;
+  v_principal numeric(14,2);
+  v_interest numeric(14,2);
+  v_penalties numeric(14,2);
+  v_request public.multi_term_rollover_requests%rowtype;
+begin
+  if auth.uid() is null or not public.is_regnum_admin() then
+    raise exception 'Administrator access required';
+  end if;
+  if p_structure not in ('single_term','multi_term')
+     or (p_structure = 'multi_term' and (p_term_months is null or p_term_months < 1 or p_term_months > 12))
+     or p_interest_rate is null or p_interest_rate < 0
+     or coalesce(length(p_consent_token_hash),0) < 32 then
+    raise exception 'Invalid rollover proposal';
+  end if;
+
+  select * into v_loan from public.loans where id = p_loan_id and loan_type = 'multi_term' for update;
+  if not found then raise exception 'Multi-term loan not found'; end if;
+  if v_loan.status not in ('active','overdue') or v_loan.due_date::date > current_date then
+    raise exception 'Only a matured multi-term loan can be proposed for rollover';
+  end if;
+
+  perform public.accrue_multi_term_penalties(p_loan_id,current_date);
+
+  select coalesce(sum(greatest(0,s.principal_due-s.principal_paid)),0),
+         coalesce(sum(greatest(0,s.interest_due-s.interest_paid)),0)
+  into v_principal,v_interest
+  from public.loan_term_instalments s where s.loan_id = p_loan_id;
+
+  select coalesce(sum(amount),0) into v_penalties
+  from public.loan_penalty_entries where loan_id = p_loan_id;
+
+  if v_principal + v_interest + v_penalties <= 0 then
+    raise exception 'There is no outstanding amount to roll over';
+  end if;
+
+  select coalesce(max(request_number),0)+1 into v_number
+  from public.multi_term_rollover_requests where loan_id = p_loan_id;
+
+  insert into public.multi_term_rollover_requests (
+    loan_id, request_number, status, unpaid_principal,
+    unpaid_earned_interest, accrued_penalties, proposed_principal,
+    proposed_structure, proposed_term_months, proposed_interest_rate,
+    consent_token_hash, consent_sent_at, reconciliation_snapshot
+  ) values (
+    p_loan_id,v_number,'awaiting_borrower_consent',
+    v_principal,v_interest,v_penalties,
+    round(v_principal+v_interest+v_penalties,2),
+    p_structure,case when p_structure='multi_term' then p_term_months else null end,
+    p_interest_rate,p_consent_token_hash,now(),
+    jsonb_build_object(
+      'loan_id',p_loan_id,'unpaid_principal',v_principal,
+      'unpaid_earned_interest',v_interest,'accrued_penalties',v_penalties,
+      'proposed_principal',round(v_principal+v_interest+v_penalties,2),
+      'structure',p_structure,'term_months',p_term_months,
+      'interest_rate',p_interest_rate,'captured_at',now()
+    )
+  ) returning * into v_request;
+
+  insert into public.loan_logs (loan_id,activity_type,description,amount,balance_after)
+  values (p_loan_id,'rollover_proposed',
+    'Multi-term rollover proposal sent for borrower consent. Principal ₦' ||
+    to_char(v_principal,'FM999,999,999,990.00') || ', unpaid earned interest ₦' ||
+    to_char(v_interest,'FM999,999,999,990.00') || ', penalties ₦' ||
+    to_char(v_penalties,'FM999,999,999,990.00') || '. No rollover or new disbursement has occurred.',
+    round(v_principal+v_interest+v_penalties,2),v_loan.outstanding_balance);
+
+  return jsonb_build_object(
+    'request_id',v_request.id,'request_number',v_number,
+    'status',v_request.status,'unpaid_principal',v_principal,
+    'unpaid_earned_interest',v_interest,'accrued_penalties',v_penalties,
+    'proposed_principal',v_request.proposed_principal,
+    'structure',p_structure,'term_months',p_term_months,
+    'interest_rate',p_interest_rate
+  );
+end;
+$$;
+
+revoke all on function public.waive_multi_term_penalty(uuid,numeric,text) from public,anon;
+revoke all on function public.create_multi_term_rollover_request(uuid,text,text,integer,numeric) from public,anon;
+grant execute on function public.waive_multi_term_penalty(uuid,numeric,text) to authenticated;
+grant execute on function public.create_multi_term_rollover_request(uuid,text,text,integer,numeric) to authenticated;
