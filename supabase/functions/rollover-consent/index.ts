@@ -52,12 +52,13 @@ Deno.serve(async (req) => {
     if (!validToken(body?.token)) return json({ error: "This consent link is invalid or has expired." }, 404, headers);
     const hash = await tokenHash(body.token);
     const { data: request, error } = await db.from("multi_term_rollover_requests")
-      .select("id,request_number,status,unpaid_principal,unpaid_earned_interest,accrued_penalties,proposed_principal,proposed_structure,proposed_term_months,proposed_interest_rate,consent_sent_at")
+      .select("id,request_number,status,unpaid_principal,unpaid_earned_interest,accrued_penalties,proposed_principal,proposed_structure,proposed_term_months,proposed_interest_rate,consent_sent_at,consent_expires_at")
       .eq("consent_token_hash", hash).maybeSingle();
     if (error) throw error;
     if (!request) return json({ error: "This consent link is invalid or has expired." }, 404, headers);
-    const sentAt = request.consent_sent_at ? new Date(request.consent_sent_at).getTime() : 0;
-    const consentExpired = !sentAt || Date.now() - sentAt > 7 * 24 * 60 * 60 * 1000;
+    const expiresAt = request.consent_expires_at ? new Date(request.consent_expires_at).getTime() : 0;
+    // Fail closed for legacy requests that do not have a snapshotted expiry.
+    const consentExpired = !expiresAt || !Number.isFinite(expiresAt) || Date.now() >= expiresAt;
     if (consentExpired) {
       return json({ error: "This consent link has expired. Please contact REGNUM for an updated proposal." }, 410, headers);
     }
