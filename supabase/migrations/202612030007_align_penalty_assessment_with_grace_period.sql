@@ -95,7 +95,11 @@ begin
       from public.loan_penalty_entries
       where term_instalment_id = v_schedule.id
         and effective_date = v_day
-        and metadata->>'day_key' = v_day_key;
+        and (
+          metadata->>'day_key' = v_day_key
+          or metadata->>'source_key' = v_day_key
+          or source_key = v_day_key
+        );
 
       v_delta := round(v_expected-v_existing,2);
       if abs(v_delta) >= 0.01 then
