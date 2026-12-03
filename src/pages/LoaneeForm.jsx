@@ -152,8 +152,8 @@ export default function LoaneeForm() {
   }
 
   const displayRate = applicationData?.custom_interest_rate ?? settings?.standard_interest_rate ?? 18
+  const money = value => `₦${Number(value || 0).toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
   const displayDuration = applicationData?.custom_duration_days ?? settings?.loan_duration_days ?? 30
-  const penaltyRate = settings?.penalty_interest_rate ?? 20
 
   if (submitted) return (
     <div className="min-h-screen bg-gray-100 flex items-center justify-center p-4">
@@ -386,11 +386,51 @@ export default function LoaneeForm() {
               <div className="border-t pt-6">
                 <div className="bg-gray-50 rounded-lg p-4 text-xs text-gray-600 space-y-2">
                   <p className="font-semibold text-gray-700">Terms and Conditions</p>
-                  <p>Loan Interest Rate: <strong>{displayRate}%</strong> per month</p>
-                  <p>Duration: <strong>{displayDuration} days</strong></p>
-                  <p>Penalty for missed payment: <strong>{penaltyRate}%</strong> interest. A new <strong>{settings?.loan_duration_days ?? 30}-day</strong> term applies automatically.</p>
+                  {applicationData?.loan_structure === 'multi_term' ? (() => {
+                    const principal = Number(applicationData.loan_amount_requested || 0)
+                    const months = Number(applicationData.multi_term_months || 1)
+                    const rate = Number(applicationData.custom_interest_rate ?? settings?.standard_interest_rate ?? 18)
+                    const monthlyPrincipal = principal / months
+                    const monthlyInterest = principal * rate / 100
+                    const totalInterest = monthlyInterest * months
+                    const totalRepayment = principal + totalInterest
+                    const method = applicationData.penalty_method || 'none'
+                    const penaltyRateValue = Number(applicationData.penalty_rate || 0)
+                    const fixedFee = Number(applicationData.penalty_fixed_fee || 0)
+                    const graceDays = Number(applicationData.penalty_grace_days || 0)
+                    const cap = applicationData.penalty_cap_per_instalment
+                    const penaltyLabels = {
+                      none: 'No late-payment penalty',
+                      daily_percentage: `${penaltyRateValue}% per day on the unpaid instalment balance`,
+                      fixed_daily_fee: `${money(fixedFee)} per day for each overdue instalment`,
+                      one_time_percentage: `${penaltyRateValue}% of the unpaid instalment, charged once`,
+                      one_time_fixed_fee: `${money(fixedFee)} once per overdue instalment`,
+                      end_of_instalment_percentage: `${penaltyRateValue}% of the unpaid instalment at the next instalment assessment`,
+                    }
+                    return <>
+                      <p>Loan structure: <strong>Multi-term loan over {months} months</strong></p>
+                      <p>Loan principal: <strong>{money(principal)}</strong></p>
+                      <p>Interest rate: <strong>{rate}% per month</strong>, calculated as flat interest on the original principal.</p>
+                      <p>Monthly principal: <strong>{money(monthlyPrincipal)}</strong></p>
+                      <p>Monthly interest: <strong>{money(monthlyInterest)}</strong></p>
+                      <p>Expected monthly instalment: <strong>{money(monthlyPrincipal + monthlyInterest)}</strong></p>
+                      <p>Total interest over {months} months: <strong>{money(totalInterest)}</strong></p>
+                      <p>Total scheduled repayment: <strong>{money(totalRepayment)}</strong>, payable in {months} monthly instalments.</p>
+                      <p>Late-payment penalty: <strong>{penaltyLabels[method] || 'As stated in the loan agreement'}</strong>.</p>
+                      {method !== 'none' && <>
+                        <p>Grace period: <strong>{graceDays} day(s)</strong> after each instalment due date.</p>
+                        <p>Penalty cap: <strong>{cap === null || cap === undefined || cap === '' ? 'No per-instalment cap' : money(cap)}</strong>.</p>
+                      </>}
+                      <p>Penalties are separate from scheduled principal and interest. A late payment does not automatically renew or roll over this loan. Any rollover requires a separate proposal and your consent.</p>
+                    </>
+                  })() : <>
+                    <p>Loan structure: <strong>Single-term loan</strong></p>
+                    <p>Loan Interest Rate: <strong>{displayRate}%</strong> for the term</p>
+                    <p>Duration: <strong>{displayDuration} days</strong></p>
+                    <p>Repayment is due at the end of the stated term. Any rollover must be separately agreed; it does not happen automatically.</p>
+                  </>}
                   <p>Repayable to: <strong>{settings?.repayment_account_name}</strong> · {settings?.repayment_bank} · {settings?.repayment_account_no}</p>
-                  <p>By submitting this form you agree to these terms.</p>
+                  <p>By submitting this form you confirm that you have reviewed and agree to the loan terms shown above.</p>
                 </div>
               </div>
 
