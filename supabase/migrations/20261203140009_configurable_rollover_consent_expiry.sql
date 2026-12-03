@@ -8,6 +8,19 @@ alter table public.settings
 alter table public.multi_term_rollover_requests
   add column if not exists consent_expires_at timestamptz;
 
+-- The live settings table was empty at inspection. Seed one defaults row only
+-- when no settings record exists so the existing admin Settings page can load
+-- and operators can change the expiry without touching borrower/loan records.
+insert into public.settings (
+  standard_interest_rate,
+  penalty_interest_rate,
+  loan_duration_days,
+  monthly_earnings_rate,
+  rollover_consent_expiry_days
+)
+select 18, 20, 30, 10, 7
+where not exists (select 1 from public.settings);
+
 create or replace function public.snapshot_rollover_consent_expiry()
 returns trigger
 language plpgsql
