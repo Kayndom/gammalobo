@@ -24,14 +24,19 @@ declare
   v_day_key text;
   v_delta numeric(14,2);
   v_total_delta numeric(14,2) := 0;
+  v_loan_status text;
 begin
   if auth.uid() is null or not public.is_regnum_admin() then
     raise exception 'Administrator access required';
   end if;
   if p_through_date is null then raise exception 'Accrual date is required'; end if;
 
-  perform 1 from public.loans where id = p_loan_id and loan_type = 'multi_term' for update;
+  select status into v_loan_status from public.loans
+  where id = p_loan_id and loan_type = 'multi_term' for update;
   if not found then raise exception 'Multi-term loan not found'; end if;
+  if v_loan_status not in ('active','overdue') then
+    return jsonb_build_object('loan_id',p_loan_id,'adjustment',0,'message','Penalty accrual stopped because this loan is no longer open');
+  end if;
 
   select * into v_policy from public.loan_penalty_policies
   where loan_id = p_loan_id for update;
@@ -83,7 +88,9 @@ begin
 
       select coalesce(sum(amount),0) into v_before_day
       from public.loan_penalty_entries
-      where term_instalment_id = v_schedule.id and effective_date < v_day;
+      where term_instalment_id = v_schedule.id
+        and effective_date < v_day
+        and entry_type in ('accrual','adjustment','reversal');
 
       if v_policy.cap_per_instalment is not null then
         v_cap_remaining := greatest(0,v_policy.cap_per_instalment-v_before_day);
