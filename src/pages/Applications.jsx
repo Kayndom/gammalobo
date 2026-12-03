@@ -162,7 +162,14 @@ export default function Applications() {
     if (!appSettings) { alert('Loan settings are still loading. Please try again in a moment.'); return }
     if (loanStructure === 'multi_term' && (!Number.isInteger(Number(multiTermMonths)) || Number(multiTermMonths) < 1 || Number(multiTermMonths) > 12)) { alert('Choose a multi-term duration between 1 and 12 months.'); return }
     if (customRate && (!Number.isFinite(Number(customRate)) || Number(customRate) < 0)) { alert('Enter a valid interest rate.'); return }
-    if (loanStructure === 'multi_term' && (!Number.isFinite(Number(penaltyRate || 0)) || Number(penaltyRate || 0) < 0 || !Number.isFinite(Number(penaltyFixedFee || 0)) || Number(penaltyFixedFee || 0) < 0 || !Number.isInteger(Number(penaltyGraceDays)) || Number(penaltyGraceDays) < 0 || Number(penaltyGraceDays) > 365 || (penaltyCap && (!Number.isFinite(Number(penaltyCap)) || Number(penaltyCap) < 0)))) { alert('Check the penalty settings.'); return }
+    if (loanStructure === 'multi_term' && (
+      !Number.isFinite(Number(penaltyRate || 0)) || Number(penaltyRate || 0) < 0 ||
+      !Number.isFinite(Number(penaltyFixedFee || 0)) || Number(penaltyFixedFee || 0) < 0 ||
+      !Number.isInteger(Number(penaltyGraceDays)) || Number(penaltyGraceDays) < 0 || Number(penaltyGraceDays) > 365 ||
+      (['daily_percentage','one_time_percentage','end_of_instalment_percentage'].includes(penaltyMethod) && Number(penaltyRate) <= 0) ||
+      (['fixed_daily_fee','one_time_fixed_fee'].includes(penaltyMethod) && Number(penaltyFixedFee) <= 0) ||
+      (penaltyCap && (!Number.isFinite(Number(penaltyCap)) || Number(penaltyCap) < 0))
+    )) { alert('Enter a valid positive penalty rate or fee, grace period and optional cap.'); return }
     setGenerating(true)
     try {
       const { data: applicant, error: applicantError } = await supabase
