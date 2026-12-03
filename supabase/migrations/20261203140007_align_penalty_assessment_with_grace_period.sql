@@ -136,3 +136,51 @@ $$;
 
 revoke all on function public.accrue_multi_term_penalties(uuid,date) from public,anon;
 grant execute on function public.accrue_multi_term_penalties(uuid,date) to authenticated;
+
+
+-- A loan with no scheduled balance can still owe penalties. Preserve its
+-- overdue status so it can be reconciled or rolled over instead of settling it.
+create or replace function public.check_overdue_multi_term_loans()
+returns void
+language plpgsql
+security invoker
+set search_path = public
+as $$
+begin
+  if auth.uid() is null or not public.is_regnum_admin() then
+    raise exception 'Administrator access required';
+  end if;
+
+  update public.loan_term_instalments
+  set status = case
+    when outstanding_amount <= 0 then 'paid'
+    when due_date < current_date then 'overdue'
+    when amount_paid > 0 then 'partially_paid'
+    else 'pending'
+  end,
+  updated_at = now()
+  where status <> case
+    when outstanding_amount <= 0 then 'paid'
+    when due_date < current_date then 'overdue'
+    when amount_paid > 0 then 'partially_paid'
+    else 'pending'
+  end;
+
+  update public.loans l
+  set status = case
+    when l.outstanding_balance <= 0.009 and coalesce((
+      select sum(e.amount) from public.loan_penalty_entries e where e.loan_id=l.id
+    ),0) <= 0.009 then 'settled'
+    when l.outstanding_balance <= 0.009 then 'overdue'
+    when exists (
+      select 1 from public.loan_term_instalments s
+      where s.loan_id=l.id and s.outstanding_amount>0 and s.due_date<current_date
+    ) then 'overdue'
+    else 'active'
+  end
+  where l.loan_type='multi_term' and l.status in ('active','overdue');
+end;
+$$;
+
+revoke all on function public.check_overdue_multi_term_loans() from public,anon;
+grant execute on function public.check_overdue_multi_term_loans() to authenticated;
