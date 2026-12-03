@@ -52,6 +52,10 @@ const [restoreResult, setRestoreResult] = useState(null)
         penalty_interest_rate: settings.penalty_interest_rate,
         loan_duration_days: settings.loan_duration_days,
         monthly_earnings_rate: settings.monthly_earnings_rate,
+        max_loan_term_months: Number(settings.max_loan_term_months ?? 12),
+        daily_overdue_penalty_rate: Number(settings.daily_overdue_penalty_rate ?? 0),
+        overdue_grace_period_days: Number(settings.overdue_grace_period_days ?? 7),
+        overdue_penalty_cap_percent: Number(settings.overdue_penalty_cap_percent ?? 10),
       })
       .eq('id', settings.id)
 
@@ -591,6 +595,42 @@ async function syncAllToSheets() {
                   onChange={(e) => handleChange('loan_duration_days', e.target.value)}
                   className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-500"
                 />
+              </div>
+              <div className="border-t pt-4 mt-2">
+                <h3 className="text-sm font-bold text-gray-800 mb-3">Instalment Loan & Overdue Rules</h3>
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">Maximum loan term (months)</label>
+                    <input type="number" min="1" max="12" step="1"
+                      value={settings.max_loan_term_months ?? 12}
+                      onChange={(e) => handleChange('max_loan_term_months', e.target.value)}
+                      className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm"/>
+                    <p className="text-xs text-gray-400 mt-1">Maximum permitted term for new monthly-instalment loans (1–12 months).</p>
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">Daily overdue penalty rate (%)</label>
+                    <input type="number" min="0" step="0.001"
+                      value={settings.daily_overdue_penalty_rate ?? 0}
+                      onChange={(e) => handleChange('daily_overdue_penalty_rate', e.target.value)}
+                      className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm"/>
+                    <p className="text-xs text-gray-400 mt-1">Set to 0 to keep daily penalties disabled. Applies only after the grace period.</p>
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">Overdue grace period (days)</label>
+                    <input type="number" min="0" max="90" step="1"
+                      value={settings.overdue_grace_period_days ?? 7}
+                      onChange={(e) => handleChange('overdue_grace_period_days', e.target.value)}
+                      className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm"/>
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">Maximum cumulative penalty (% of instalment)</label>
+                    <input type="number" min="0" step="0.1"
+                      value={settings.overdue_penalty_cap_percent ?? 10}
+                      onChange={(e) => handleChange('overdue_penalty_cap_percent', e.target.value)}
+                      className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm"/>
+                    <p className="text-xs text-gray-400 mt-1">A cap applies separately to each scheduled instalment. Confirm the permitted charge before enabling penalties.</p>
+                  </div>
+                </div>
               </div>
               <div>
   <label className="block text-sm font-medium text-gray-700 mb-1">
