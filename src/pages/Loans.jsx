@@ -162,6 +162,30 @@ export default function Loans() {
     fetchApproved()
   }, [loans])
 
+  useEffect(() => {
+    let active = true
+    async function loadMultiTermRequests() {
+      if (!selectedLoan || selectedLoan.loan_type !== 'multi_term') {
+        setRolloverRequests([])
+        return
+      }
+      const { data, error } = await supabase
+        .from('multi_term_rollover_requests')
+        .select('id,loan_id,request_number,status,unpaid_principal,unpaid_earned_interest,accrued_penalties,proposed_principal,proposed_structure,proposed_term_months,proposed_interest_rate,consented_at,created_at,completed_loan_id')
+        .eq('loan_id', selectedLoan.id)
+        .order('request_number', { ascending: false })
+      if (!active) return
+      if (error) {
+        console.error('Could not load rollover proposals:', error)
+        setRolloverRequests([])
+      } else {
+        setRolloverRequests(data || [])
+      }
+    }
+    loadMultiTermRequests()
+    return () => { active = false }
+  }, [selectedLoan?.id, selectedLoan?.loan_type])
+
   async function fetchRollovers(loanId) {
     const { data } = await supabase
       .from('rollovers')
