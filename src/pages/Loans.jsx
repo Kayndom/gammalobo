@@ -1210,7 +1210,7 @@ export default function Loans() {
                   )}
                   {selectedLoan.guarantors?.phone && <a href={getWhatsAppRolloverLink(selectedLoan, appSettings)} target="_blank" rel="noopener noreferrer" className="w-full flex items-center justify-center gap-2 py-2 rounded-xl text-sm font-bold" style={{ background: '#25d366', color: 'white' }}>📱 Notify Guarantor on WhatsApp</a>}
                 </div>
-              )}}
+              )}
 
               </section>
             </div>
