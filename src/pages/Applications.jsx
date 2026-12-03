@@ -128,6 +128,8 @@ export default function Applications() {
   const [statusFilter, setStatusFilter] = useState('all')
   const [customRate, setCustomRate] = useState('')
   const [customDuration, setCustomDuration] = useState('')
+  const [loanStructure, setLoanStructure] = useState('single')
+  const [multiTermMonths, setMultiTermMonths] = useState('3')
   const [viewApp, setViewApp] = useState(null)
 
   useEffect(() => { fetchApplications() }, [])
@@ -163,8 +165,10 @@ export default function Applications() {
         loan_amount_requested: parseFloat(loanAmount.replace(/,/g, '')),
         status: 'pending_loanee',
         loanee_token: loaneeToken,
-        custom_interest_rate: customRate ? parseFloat(customRate) : null,
-        custom_duration_days: customDuration ? parseInt(customDuration) : null,
+        custom_interest_rate: customRate ? parseFloat(customRate) : Number(appSettings?.standard_interest_rate || 18),
+        custom_duration_days: loanStructure === 'single' ? (customDuration ? parseInt(customDuration) : Number(appSettings?.loan_duration_days || 30)) : null,
+        loan_structure: loanStructure,
+        multi_term_months: loanStructure === 'multi_term' ? parseInt(multiTermMonths, 10) : null,
       })
       if (appError) throw appError
       const link = `${window.location.origin}/apply/${loaneeToken}`
@@ -173,6 +177,8 @@ export default function Applications() {
       setLoanAmount('')
       setCustomRate('')
       setCustomDuration('')
+      setLoanStructure('single')
+      setMultiTermMonths('3')
       fetchApplications()
     } catch (err) { console.error(err) }
     setGenerating(false)
@@ -271,28 +277,40 @@ export default function Applications() {
               }}
               className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-500"
             />
-            <div className="flex gap-3">
-              <div className="flex-1">
-                <label className="block text-xs font-medium text-gray-500 mb-1">Custom Interest Rate (%) — leave blank for default ({appSettings?.standard_interest_rate || 18}%)</label>
-                <input
-                  type="number"
-                  placeholder={`Default: ${appSettings?.standard_interest_rate || 18}%`}
-                  value={customRate}
-                  onChange={(e) => setCustomRate(e.target.value)}
-                  className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-500"
-                />
-              </div>
-              <div className="flex-1">
-                <label className="block text-xs font-medium text-gray-500 mb-1">Custom Duration (days) — leave blank for default ({appSettings?.loan_duration_days || 30} days)</label>
-                <input
-                  type="number"
-                  placeholder={`Default: ${appSettings?.loan_duration_days || 30} days`}
-                  value={customDuration}
-                  onChange={(e) => setCustomDuration(e.target.value)}
-                  className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-500"
-                />
+
+            <div>
+              <label className="block text-xs font-semibold text-gray-600 mb-2">Loan Structure</label>
+              <div className="grid grid-cols-2 gap-3">
+                <button type="button" onClick={() => setLoanStructure('single')} className={`rounded-lg border-2 p-3 text-left ${loanStructure === 'single' ? 'border-slate-800 bg-slate-50' : 'border-gray-200'}`}>
+                  <span className="block text-sm font-bold text-slate-800">Single-Term</span><span className="block text-xs text-slate-500 mt-1">One repayment term</span>
+                </button>
+                <button type="button" onClick={() => setLoanStructure('multi_term')} className={`rounded-lg border-2 p-3 text-left ${loanStructure === 'multi_term' ? 'border-slate-800 bg-slate-50' : 'border-gray-200'}`}>
+                  <span className="block text-sm font-bold text-slate-800">Multi-Term</span><span className="block text-xs text-slate-500 mt-1">Monthly instalments</span>
+                </button>
               </div>
             </div>
+            {loanStructure === 'multi_term' ? (
+              <div className="grid grid-cols-2 gap-3">
+                <div><label className="block text-xs font-medium text-gray-500 mb-1">Duration</label>
+                  <select value={multiTermMonths} onChange={e => setMultiTermMonths(e.target.value)} className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm bg-white">
+                    {Array.from({ length: 12 }, (_, i) => <option key={i + 1} value={i + 1}>{i + 1} month{i ? 's' : ''}</option>)}
+                  </select>
+                </div>
+                <div><label className="block text-xs font-medium text-gray-500 mb-1">Monthly Interest Rate (%)</label>
+                  <input type="number" min="0" step="0.01" value={customRate} placeholder={String(appSettings?.standard_interest_rate || 18)} onChange={e => setCustomRate(e.target.value)} className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm" />
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-3">
+                <div><label className="block text-xs font-medium text-gray-500 mb-1">Interest Rate (%)</label>
+                  <input type="number" min="0" step="0.01" value={customRate} placeholder={`Default: ${appSettings?.standard_interest_rate || 18}%`} onChange={e => setCustomRate(e.target.value)} className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm" />
+                </div>
+                <div><label className="block text-xs font-medium text-gray-500 mb-1">Duration (days)</label>
+                  <input type="number" min="1" value={customDuration} placeholder={`Default: ${appSettings?.loan_duration_days || 30} days`} onChange={e => setCustomDuration(e.target.value)} className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm" />
+                </div>
+              </div>
+            )}
+            <p className="text-xs text-slate-500">These terms are preset by REGNUM and shown to the borrower as read-only loan details. The borrower cannot change them.</p>
             <button
               onClick={generateApplicationLink}
               disabled={generating || !loanAmount}
