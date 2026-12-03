@@ -119,7 +119,7 @@ Deno.serve(async (req) => {
     if (action === "application.load") {
       const [{ data: app, error }, settings] = await Promise.all([
         db.from("applications").select(
-          "id,status,custom_interest_rate,custom_duration_days,loan_amount_requested",
+          "id,status,custom_interest_rate,custom_duration_days,loan_amount_requested,loan_structure,multi_term_months",
         ).eq("loanee_token", token).maybeSingle(),
         getSettings(),
       ]);
@@ -175,7 +175,7 @@ Deno.serve(async (req) => {
     if (action === "guarantor.load") {
       const [{ data: consent, error: consentError }, { data: regular, error: regularError }, settings] = await Promise.all([
         db.from("applications").select(
-          "id,status,loan_amount_requested,custom_interest_rate,custom_duration_days,applicants(full_name,phone),guarantors(id)",
+          "id,status,loan_amount_requested,custom_interest_rate,custom_duration_days,loan_structure,multi_term_months,applicants(full_name,phone),guarantors(id)",
         ).eq("guarantor_consent_token", token).maybeSingle(),
         db.from("applications").select(
           "id,status,loan_amount_requested,custom_interest_rate,custom_duration_days,applicants(full_name,phone),guarantors(id)",
