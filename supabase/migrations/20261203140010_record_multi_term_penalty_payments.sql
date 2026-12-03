@@ -75,7 +75,6 @@ begin
     group by s.id,s.instalment_number,s.due_date
     having coalesce(sum(e.amount),0)>0
     order by s.due_date,s.instalment_number
-    for update of s
   loop
     exit when v_remaining <= 0.009;
     v_apply := least(v_remaining,v_schedule.penalty_due);
