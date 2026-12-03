@@ -93,6 +93,8 @@ export default function Loans() {
   const [message, setMessage] = useState('')
   const [approvedApps, setApprovedApps] = useState([])
   const [disbursing, setDisbursing] = useState(null)
+  const [loanTerms, setLoanTerms] = useState({})
+  const [disbursementMessage, setDisbursementMessage] = useState('')
   const [rollovers, setRollovers] = useState([])
   const [showRolloverForm, setShowRolloverForm] = useState(false)
   const [rolloverForm, setRolloverForm] = useState({ startDate: '', rate: '', duration: '' })
@@ -139,15 +141,30 @@ export default function Loans() {
 
   async function createLoanFromApplication(app) {
     setDisbursing(app.id)
-    const { data: settings } = await supabase.from('settings').select('*').single()
-    const principal = app.loan_amount_requested
-    const rate = app.custom_interest_rate || settings.standard_interest_rate
-    const duration = app.custom_duration_days || settings.loan_duration_days
-    const interest = (principal * rate) / 100
+    setDisbursementMessage('')
+    const { data: settings, error: settingsError } = await supabase.from('settings').select('*').single()
+    if (settingsError || !settings) {
+      setDisbursementMessage('Could not load loan settings. No loan was created.')
+      setDisbursing(null)
+      return
+    }
+
+    const termMonths = Number(loanTerms[app.id] || 1)
+    const maxMonths = Number(settings.max_loan_term_months || 12)
+    if (!Number.isInteger(termMonths) || termMonths < 1 || termMonths > Math.min(12, maxMonths)) {
+      setDisbursementMessage('Choose a valid loan term within the administrator limit.')
+      setDisbursing(null)
+      return
+    }
+
+    const principal = Number(app.loan_amount_requested)
+    const rate = Number(app.custom_interest_rate || settings.standard_interest_rate)
+    const monthlyInterest = principal * rate / 100
+    const interest = monthlyInterest * termMonths
     const total = principal + interest
     const disbursedAt = new Date()
     const dueDate = new Date(disbursedAt)
-    dueDate.setDate(dueDate.getDate() + duration)
+    dueDate.setMonth(dueDate.getMonth() + termMonths)
 
     const { data: newLoan, error } = await supabase.from('loans').insert({
       application_id: app.id,
@@ -164,19 +181,38 @@ export default function Loans() {
       disbursed_at: disbursedAt.toISOString(),
       due_date: dueDate.toISOString(),
       status: 'active',
+      loan_term_months: termMonths,
+      repayment_frequency: 'monthly',
+      interest_model: 'flat_monthly',
     }).select().single()
 
-    if (!error && newLoan) {
-      await supabase.from('loan_logs').insert({
-        loan_id: newLoan.id,
-        activity_type: 'disbursement',
-        description: `Loan disbursed to ${app.applicants?.full_name}. Principal: ₦${Number(principal).toLocaleString()}, Interest (${rate}%): ₦${Number(interest).toLocaleString()}, Total Owed: ₦${Number(total).toLocaleString()}, Due Date: ${dueDate.toLocaleDateString('en-NG', { day: 'numeric', month: 'long', year: 'numeric' })}`,
-        amount: principal,
-        balance_after: total,
-      })
-      await logLoanToSheets(newLoan, app.applicants, app.guarantors)
-      fetchLoans()
+    if (error || !newLoan) {
+      setDisbursementMessage(`Loan was not created: ${error?.message || 'Unknown database error'}`)
+      setDisbursing(null)
+      return
     }
+
+    const { error: scheduleError } = await supabase.rpc('generate_loan_repayment_schedule', {
+      p_loan_id: newLoan.id,
+      p_term_months: termMonths,
+    })
+
+    if (scheduleError) {
+      await supabase.from('loans').delete().eq('id', newLoan.id)
+      setDisbursementMessage(`Repayment schedule could not be created; the uncompleted loan record was rolled back. ${scheduleError.message}`)
+      setDisbursing(null)
+      return
+    }
+
+    await supabase.from('loan_logs').insert({
+      loan_id: newLoan.id,
+      activity_type: 'disbursement',
+      description: `Loan disbursed to ${app.applicants?.full_name}. Principal: ₦${principal.toLocaleString()}, Monthly interest rate: ${rate}%, Term: ${termMonths} month(s), Total interest: ₦${interest.toLocaleString()}, Total owed: ₦${total.toLocaleString()}, Final due date: ${dueDate.toLocaleDateString('en-NG', { day: 'numeric', month: 'long', year: 'numeric' })}`,
+      amount: principal,
+      balance_after: total,
+    })
+    await logLoanToSheets(newLoan, app.applicants, app.guarantors)
+    await fetchLoans()
     setDisbursing(null)
   }
 
@@ -665,6 +701,8 @@ export default function Loans() {
           <p className="text-gray-400 text-sm mt-1">Manage active and past loans</p>
         </div>
 
+        {disbursementMessage && <div role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{disbursementMessage}</div>}
+
         {approvedApps.length > 0 && (
           <div className="rounded-2xl p-5 mb-6 border border-yellow-200" style={{ background: '#fffbeb' }}>
             <h2 className="text-sm font-bold text-yellow-800 mb-4 flex items-center gap-2">
@@ -678,8 +716,18 @@ export default function Loans() {
                     <p className="text-sm text-gray-500">
                       ₦{Number(app.loan_amount_requested).toLocaleString()}
                       {app.custom_interest_rate && <span className="ml-2 text-orange-500">· {app.custom_interest_rate}% rate</span>}
-                      {app.custom_duration_days && <span className="ml-1 text-orange-500">· {app.custom_duration_days} days</span>}
+                      {app.custom_duration_days && <span className="ml-1 text-orange-500">· {app.custom_duration_days} days (legacy application)</span>}
                     </p>
+                    <label className="block text-xs text-slate-500 mt-2">Repayment term</label>
+                    <select
+                      value={loanTerms[app.id] || 1}
+                      onChange={e => setLoanTerms(current => ({ ...current, [app.id]: Number(e.target.value) }))}
+                      className="mt-1 border border-slate-200 rounded-lg px-3 py-2 text-sm"
+                    >
+                      {Array.from({ length: Math.min(12, Number(appSettings?.max_loan_term_months || 12)) }, (_, i) => i + 1).map(month => (
+                        <option key={month} value={month}>{month} {month === 1 ? 'month' : 'months'}</option>
+                      ))}
+                    </select>
                   </div>
                   <button
                     onClick={() => createLoanFromApplication(app)}
