@@ -99,6 +99,7 @@ export default function Loans() {
   const [rollingOver, setRollingOver] = useState(false)
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState('all')
+  const [defaultLoanChoice, setDefaultLoanChoice] = useState({ type: 'single', months: 3, rate: 18 })
   const [termChoices, setTermChoices] = useState({})
   const repaymentLock = useRef(false)
   const rolloverLock = useRef(false)
@@ -151,7 +152,7 @@ export default function Loans() {
 
   async function createLoanFromApplication(app) {
     setDisbursing(app.id)
-    const choice = termChoices[app.id] || { type: 'single', months: 3, rate: app.custom_interest_rate || appSettings?.standard_interest_rate || 18 }
+    const choice = termChoices[app.id] || { ...defaultLoanChoice, rate: defaultLoanChoice.rate ?? app.custom_interest_rate ?? appSettings?.standard_interest_rate ?? 18 }
     if (choice.type === 'multi') {
       const months = Number(choice.months)
       const rate = Number(choice.rate)
@@ -707,43 +708,32 @@ export default function Loans() {
           <p className="text-gray-400 text-sm mt-1">Manage active and past loans</p>
         </div>
 
-        {approvedApps.length > 0 && (
-          <div className="rounded-2xl p-5 mb-6 border border-yellow-200" style={{ background: '#fffbeb' }}>
-            <h2 className="text-sm font-bold text-yellow-800 mb-4 flex items-center gap-2">
-              <span>⏳</span> Approved Applications — Awaiting Disbursement
-            </h2>
-            <div className="space-y-3">
-              {approvedApps.map(app => {
-                const choice = termChoices[app.id] || { type: 'single', months: 3, rate: app.custom_interest_rate || appSettings?.standard_interest_rate || 18 }
-                const principal = Number(app.loan_amount_requested || 0)
-                const monthlyInterest = principal * Number(choice.rate || 0) / 100
-                const totalInterest = monthlyInterest * Number(choice.months || 1)
-                return (
-                  <div key={app.id} className="bg-white rounded-xl p-4 shadow-sm space-y-3">
-                    <div className="flex justify-between items-center gap-3 flex-wrap">
-                      <div>
-                        <p className="font-semibold text-gray-800">{app.applicants?.full_name}</p>
-                        <p className="text-sm text-gray-500">₦{principal.toLocaleString()}{app.custom_interest_rate && <span className="ml-2 text-orange-500">· {app.custom_interest_rate}% rate</span>}{app.custom_duration_days && <span className="ml-1 text-orange-500">· {app.custom_duration_days} days</span>}</p>
-                      </div>
-                      <button onClick={() => createLoanFromApplication(app)} disabled={disbursing === app.id} className="text-white px-4 py-2 rounded-xl text-sm font-bold hover:opacity-90 transition disabled:opacity-50" style={{ background: 'linear-gradient(135deg, #1e3a5f, #2d5282)' }}>
-                        {disbursing === app.id ? 'Processing...' : 'Confirm Disbursement'}
-                      </button>
-                    </div>
-                    <div className="border-t pt-3 flex flex-wrap items-center gap-3 text-xs">
-                      <label className="font-semibold text-slate-600">Loan structure</label>
-                      <select value={choice.type} onChange={e => setTermChoices(prev => ({ ...prev, [app.id]: { ...choice, type: e.target.value } }))} className="border rounded-lg px-3 py-2 bg-white"><option value="single">Single-term (existing)</option><option value="multi">Multi-term (monthly)</option></select>
-                      {choice.type === 'multi' && <>
-                        <label className="text-slate-600">Months</label><select value={choice.months} onChange={e => setTermChoices(prev => ({ ...prev, [app.id]: { ...choice, months: Number(e.target.value) } }))} className="border rounded-lg px-3 py-2 bg-white">{Array.from({ length: 12 }, (_, i) => <option key={i + 1} value={i + 1}>{i + 1} month{i ? 's' : ''}</option>)}</select>
-                        <label className="text-slate-600">Monthly interest (%)</label><input type="number" min="0" step="0.01" value={choice.rate} onChange={e => setTermChoices(prev => ({ ...prev, [app.id]: { ...choice, rate: e.target.value } }))} className="border rounded-lg px-3 py-2 w-24" />
-                        <p className="w-full text-slate-500">Monthly interest: ₦{monthlyInterest.toLocaleString('en-NG')} · Total interest: ₦{totalInterest.toLocaleString('en-NG')} · Total repayment: ₦{(principal + totalInterest).toLocaleString('en-NG')}</p>
-                      </>}
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
+        <div className="rounded-2xl p-5 mb-6 border border-slate-200 bg-white">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div><h2 className="text-sm font-bold text-slate-800">New loan structure</h2><p className="text-xs text-slate-500 mt-1">Choose the structure for approved applications. Single-term remains the default.</p></div>
+            <select aria-label="Default loan structure" value={defaultLoanChoice.type} onChange={e => setDefaultLoanChoice(prev => ({ ...prev, type: e.target.value }))} className="border rounded-lg px-3 py-2 bg-white text-sm">
+              <option value="single">Single-term (existing)</option><option value="multi">Multi-term (monthly)</option>
+            </select>
           </div>
-        )}
+          {defaultLoanChoice.type === 'multi' && <div className="mt-4 flex flex-wrap items-center gap-3">
+            <label className="text-xs font-semibold text-slate-600">Duration</label><select value={defaultLoanChoice.months} onChange={e => setDefaultLoanChoice(prev => ({ ...prev, months: Number(e.target.value) }))} className="border rounded-lg px-3 py-2 bg-white text-sm">{Array.from({ length: 12 }, (_, i) => <option key={i + 1} value={i + 1}>{i + 1} month{i ? 's' : ''}</option>)}</select>
+            <label className="text-xs font-semibold text-slate-600">Monthly interest (%)</label><input type="number" min="0" step="0.01" value={defaultLoanChoice.rate} onChange={e => setDefaultLoanChoice(prev => ({ ...prev, rate: e.target.value }))} className="border rounded-lg px-3 py-2 w-28 text-sm" />
+          </div>}
+          {approvedApps.length > 0 ? <div className="mt-4 rounded-xl border border-yellow-200 p-4" style={{ background: '#fffbeb' }}>
+            <h3 className="text-sm font-bold text-yellow-800 mb-3">Approved Applications — Awaiting Disbursement</h3>
+            <div className="space-y-3">{approvedApps.map(app => {
+              const choice = termChoices[app.id] || defaultLoanChoice;
+              const principal = Number(app.loan_amount_requested || 0);
+              const monthlyInterest = principal * Number(choice.rate || 0) / 100;
+              const totalInterest = monthlyInterest * Number(choice.months || 1);
+              return <div key={app.id} className="bg-white rounded-xl p-4 shadow-sm space-y-3">
+                <div className="flex justify-between items-center gap-3 flex-wrap"><div><p className="font-semibold text-gray-800">{app.applicants?.full_name}</p><p className="text-sm text-gray-500">₦{principal.toLocaleString('en-NG')}</p></div>
+                  <button onClick={() => createLoanFromApplication(app)} disabled={disbursing === app.id} className="text-white px-4 py-2 rounded-xl text-sm font-bold disabled:opacity-50" style={{ background: 'linear-gradient(135deg, #1e3a5f, #2d5282)' }}>{disbursing === app.id ? 'Processing...' : 'Confirm Disbursement'}</button></div>
+                <p className="border-t pt-3 text-xs text-slate-500">Selected: <strong>{choice.type === 'multi' ? `Multi-term · ${choice.months} months · ${choice.rate}% monthly interest` : 'Single-term (existing)'}</strong>{choice.type === 'multi' && <> · Monthly interest ₦{monthlyInterest.toLocaleString('en-NG')} · Total interest ₦{totalInterest.toLocaleString('en-NG')} · Total repayment ₦{(principal + totalInterest).toLocaleString('en-NG')}</>}</p>
+              </div>;
+            })}</div>
+          </div> : <p className="mt-4 text-sm text-slate-500">No approved applications awaiting disbursement. Your selected loan structure will be ready when an application is approved.</p>}
+        </div>
 
         <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] gap-5 lg:gap-6">
 
