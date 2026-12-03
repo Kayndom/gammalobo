@@ -46,7 +46,7 @@ function LoanLedger({ loanId, loan, onPrint }) {
   return (
     <div className="border-t pt-4">
       <div className="flex justify-between items-center mb-3">
-        <h3 className="text-sm font-bold text-gray-700">Loan Ledger</h3>
+        <div><h3 className="text-sm font-bold text-gray-700">Loan Ledger</h3><p className="text-[11px] text-slate-500 mt-1">{loan.loan_type === 'multi_term' ? `MULTI-TERM · ${loan.term_months || loan.term_instalments?.length || '—'} MONTHS · ${loan.monthly_interest_rate ?? loan.interest_rate}% MONTHLY` : 'SINGLE-TERM'}</p></div>
         <button
           onClick={onPrint}
           className="text-xs px-3 py-1 rounded-lg font-semibold"
@@ -652,6 +652,7 @@ export default function Loans() {
 
         <div class="loanee-section">
           <div class="loanee-name">${loan.applicants?.full_name}</div>
+          <div style="font-size:11px;font-weight:800;margin-top:4px;">${loan.loan_type === "multi_term" ? `MULTI-TERM LOAN · ${loan.term_months || loan.term_instalments?.length || "—"} MONTHS · ${loan.monthly_interest_rate ?? loan.interest_rate}% MONTHLY` : "SINGLE-TERM LOAN"}</div>
           <div class="loanee-details">Phone: ${loan.applicants?.phone} &nbsp;|&nbsp; Guarantor: ${loan.guarantors?.full_name} (${loan.guarantors?.phone})</div>
         </div>
 
