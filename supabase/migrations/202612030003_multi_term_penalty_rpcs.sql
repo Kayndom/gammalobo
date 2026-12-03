@@ -145,13 +145,13 @@ begin
 
       if v_daily <= 0 then continue; end if;
 
-      select coalesce(sum(amount),0) into v_existing
-      from public.loan_penalty_entries
-      where term_instalment_id = v_schedule.id
-        and entry_type in ('accrual','adjustment')
-        and metadata->>'source_key' = v_source;
-
-      if v_existing > 0 then continue; end if;
+      -- source_key is the idempotency key for this instalment/date pair.
+      if exists (
+        select 1 from public.loan_penalty_entries
+        where source_key = v_source
+      ) then
+        continue;
+      end if;
 
       if v_policy.cap_per_instalment is not null then
         select greatest(0, v_policy.cap_per_instalment - coalesce(sum(amount),0))
