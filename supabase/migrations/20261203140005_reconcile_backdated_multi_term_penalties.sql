@@ -156,6 +156,7 @@ declare
   v_total_principal numeric(14,2) := 0;
   v_total_interest numeric(14,2) := 0;
   v_new_balance numeric(14,2);
+  v_penalty_balance numeric(14,2) := 0;
   v_new_paid numeric(14,2);
   v_new_status text;
   v_penalty_result jsonb;
@@ -232,8 +233,14 @@ begin
 
   select coalesce(sum(outstanding_amount),0) into v_new_balance
   from public.loan_term_instalments where loan_id = p_loan_id;
+  select greatest(0,coalesce(sum(amount),0)) into v_penalty_balance
+  from public.loan_penalty_entries where loan_id = p_loan_id;
+
   v_new_paid := coalesce(v_loan.amount_paid,0)+p_amount;
   v_new_status := case
+    -- Penalties remain a separate liability. Do not mark the loan settled
+    -- merely because its scheduled principal and interest have been paid.
+    when v_new_balance <= 0.009 and v_penalty_balance > 0.009 then 'overdue'
     when v_new_balance <= 0.009 then 'settled'
     when exists (
       select 1 from public.loan_term_instalments
@@ -259,11 +266,19 @@ begin
   if v_new_status = 'settled' then
     insert into public.loan_logs (loan_id,activity_type,description,amount,balance_after)
     values (p_loan_id,'settled','Multi-term loan fully settled.',0,0);
+  elsif v_new_balance <= 0.009 and v_penalty_balance > 0.009 then
+    insert into public.loan_logs (loan_id,activity_type,description,amount,balance_after)
+    values (
+      p_loan_id,'penalty_outstanding',
+      'Scheduled principal and interest are paid; accrued penalties of ₦' ||
+      to_char(v_penalty_balance,'FM999,999,999,990.00') || ' remain outstanding for maturity reconciliation.',
+      v_penalty_balance,0
+    );
   end if;
 
   return jsonb_build_object(
     'instalment_id',v_payment_id,'amount_paid',v_new_paid,
-    'outstanding_balance',greatest(0,v_new_balance),'status',v_new_status,
+    'outstanding_balance',greatest(0,v_new_balance),'outstanding_penalties',v_penalty_balance,'status',v_new_status,
     'allocated_principal',v_total_principal,'allocated_interest',v_total_interest,
     'penalty_reconciliation',v_penalty_result,'rollover_number',0
   );
