@@ -15,8 +15,6 @@ export default function LoaneeForm() {
   const [detected, setDetected] = useState(false)
   const [detecting, setDetecting] = useState(false)
   const [verifiedApplicantId, setVerifiedApplicantId] = useState(null)
-  const [loanStructure, setLoanStructure] = useState('single')
-  const [multiTermMonths, setMultiTermMonths] = useState(3)
 
   const [form, setForm] = useState({
     full_name: '', phone: '', email: '', address: '', occupation: '',
@@ -134,7 +132,7 @@ export default function LoaneeForm() {
         body: {
           action: 'application.submit',
           token,
-          form: { ...form, loan_structure: loanStructure, multi_term_months: loanStructure === 'multi_term' ? multiTermMonths : null },
+          form,
           keepGuarantor: keep,
           previousGuarantorId: keep ? previousGuarantor.id : null,
           guarantor: {
@@ -199,6 +197,42 @@ export default function LoaneeForm() {
         )}
 
         <div className="bg-white rounded-xl shadow-sm p-6 space-y-6">
+          {applicationData && (() => {
+            const principal = Number(applicationData.loan_amount_requested || 0)
+            const rate = Number(applicationData.custom_interest_rate ?? settings?.standard_interest_rate ?? 18)
+            const multi = applicationData.loan_structure === 'multi_term'
+            const months = Number(applicationData.multi_term_months || 0)
+            const days = Number(applicationData.custom_duration_days ?? settings?.loan_duration_days ?? 30)
+            const interest = multi ? principal * rate * months / 100 : principal * rate / 100
+            const total = principal + interest
+            const money = value => `₦${Number(value).toLocaleString('en-NG', { maximumFractionDigits: 2 })}`
+            return (
+              <section className="rounded-xl border border-slate-200 bg-slate-50 p-4 sm:p-5">
+                <p className="text-xs font-bold uppercase tracking-wide text-slate-500 mb-2">Your preset loan offer</p>
+                <h2 className="text-lg font-black text-slate-900">{multi ? `Multi-Term Loan · ${months} months` : 'Single-Term Loan'}</h2>
+                <p className="text-xs text-slate-600 mt-1 mb-4">These terms have been set by REGNUM. You cannot change them on this form. Please review the figures before submitting.</p>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="rounded-lg bg-white p-3"><p className="text-xs text-slate-500">Loan principal</p><p className="font-bold text-slate-900">{money(principal)}</p></div>
+                  <div className="rounded-lg bg-white p-3"><p className="text-xs text-slate-500">Interest rate</p><p className="font-bold text-slate-900">{rate}% {multi ? 'per month' : 'for the term'}</p></div>
+                  {multi ? <>
+                    <div className="rounded-lg bg-white p-3"><p className="text-xs text-slate-500">Monthly principal</p><p className="font-bold text-slate-900">{money(principal / months)}</p></div>
+                    <div className="rounded-lg bg-white p-3"><p className="text-xs text-slate-500">Monthly interest</p><p className="font-bold text-slate-900">{money(principal * rate / 100)}</p></div>
+                    <div className="rounded-lg bg-white p-3"><p className="text-xs text-slate-500">Monthly instalment</p><p className="font-bold text-slate-900">{money(total / months)}</p></div>
+                    <div className="rounded-lg bg-white p-3"><p className="text-xs text-slate-500">Total interest</p><p className="font-bold text-slate-900">{money(interest)}</p></div>
+                  </> : <>
+                    <div className="rounded-lg bg-white p-3"><p className="text-xs text-slate-500">Duration</p><p className="font-bold text-slate-900">{days} days</p></div>
+                    <div className="rounded-lg bg-white p-3"><p className="text-xs text-slate-500">Total interest</p><p className="font-bold text-slate-900">{money(interest)}</p></div>
+                  </>}
+                </div>
+                <div className="mt-3 rounded-lg bg-slate-900 p-3 text-white flex items-center justify-between gap-3">
+                  <div><p className="text-xs text-slate-300">Total repayment</p><p className="text-xl font-black">{money(total)}</p></div>
+                  {multi && <p className="text-right text-xs text-slate-300">Payable in {months} monthly instalments</p>}
+                </div>
+                <p className="text-[11px] text-slate-500 mt-3">Final disbursement is subject to REGNUM's review and approval. {multi ? 'Interest is calculated monthly on the original principal using flat interest.' : 'The single-term repayment is due at the end of the stated term.'}</p>
+              </section>
+            )
+          })()}
+
 
           {!detected && (
             <div>
@@ -289,26 +323,6 @@ export default function LoaneeForm() {
                     </div>
                   ))}
                 </div>
-              </div>
-
-              <div className="border-t pt-6">
-                <h2 className="text-sm font-semibold text-gray-700 uppercase tracking-wide mb-3">Loan Structure</h2>
-                <p className="text-xs text-gray-500 mb-3">Choose the repayment structure you are applying for.</p>
-                <div className="grid grid-cols-2 gap-3">
-                  <button type="button" onClick={() => setLoanStructure('single')} className={`rounded-xl border-2 p-3 text-left ${loanStructure === 'single' ? 'border-slate-800 bg-slate-50' : 'border-gray-200'}`}>
-                    <span className="block text-sm font-bold text-gray-800">Single-Term</span><span className="block text-xs text-gray-500 mt-1">Existing one-term loan</span>
-                  </button>
-                  <button type="button" onClick={() => setLoanStructure('multi_term')} className={`rounded-xl border-2 p-3 text-left ${loanStructure === 'multi_term' ? 'border-slate-800 bg-slate-50' : 'border-gray-200'}`}>
-                    <span className="block text-sm font-bold text-gray-800">Multi-Term</span><span className="block text-xs text-gray-500 mt-1">Monthly instalments</span>
-                  </button>
-                </div>
-                {loanStructure === 'multi_term' && <div className="mt-4 space-y-3">
-                  <label className="block text-sm font-medium text-gray-700">Repayment duration</label>
-                  <select value={multiTermMonths} onChange={e => setMultiTermMonths(Number(e.target.value))} className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm bg-white">
-                    {Array.from({ length: 12 }, (_, i) => <option key={i + 1} value={i + 1}>{i + 1} month{i ? 's' : ''}</option>)}
-                  </select>
-                  <p className="text-xs text-gray-600">Interest: {displayRate}% per month on the original principal. Your final repayment schedule and amount will be confirmed by REGNUM.</p>
-                </div>}
               </div>
 
               <div className="border-t pt-6">
