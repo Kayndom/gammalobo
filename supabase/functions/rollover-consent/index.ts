@@ -2,6 +2,17 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
 const origins = (Deno.env.get("PUBLIC_APP_ORIGIN") ?? "https://regnum.vercel.app")
   .split(",").map((v) => v.trim()).filter(Boolean);
+function isAllowedOrigin(origin: string) {
+  if (origins.includes(origin)) return true;
+  try {
+    const url = new URL(origin);
+    return url.protocol === "https:" &&
+      (url.hostname === "regnum-management-system.vercel.app" ||
+       (url.hostname.startsWith("regnum-management-system-") && url.hostname.endsWith("-regnum.vercel.app")));
+  } catch {
+    return false;
+  }
+}
 const headersFor = (origin: string) => ({
   "Access-Control-Allow-Origin": origin,
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -29,7 +40,7 @@ async function tokenHash(token: string) {
 
 Deno.serve(async (req) => {
   const origin = req.headers.get("origin");
-  if (!origin || !origins.includes(origin)) return new Response("Origin not allowed", { status: 403 });
+  if (!origin || !isAllowedOrigin(origin)) return new Response("Origin not allowed", { status: 403 });
   const headers = headersFor(origin);
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers });
   if (req.method !== "POST") return json({ error: "Method not allowed" }, 405, headers);
