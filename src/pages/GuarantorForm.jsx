@@ -87,6 +87,12 @@ export default function GuarantorForm() {
 
   const displayRate = applicationData?.custom_interest_rate ?? settings?.standard_interest_rate ?? 18
   const displayDuration = applicationData?.custom_duration_days ?? settings?.loan_duration_days ?? 30
+  const isMultiTerm = applicationData?.loan_structure === 'multi_term'
+  const multiMonths = Number(applicationData?.multi_term_months || 0)
+  const loanPrincipal = Number(applicationData?.loan_amount_requested || 0)
+  const monthlyInterest = loanPrincipal * Number(displayRate) / 100
+  const totalInterest = isMultiTerm ? monthlyInterest * multiMonths : loanPrincipal * Number(displayRate) / 100
+  const totalRepayment = loanPrincipal + totalInterest
   const penaltyRate = settings?.penalty_interest_rate ?? 20
 
   if (loading) return (
@@ -146,16 +152,16 @@ export default function GuarantorForm() {
               </div>
               <div className="bg-gray-50 rounded-xl p-3">
                 <p className="text-xs text-gray-500">Interest Rate</p>
-                <p className="text-sm font-bold text-gray-800">{displayRate}%</p>
+                <p className="text-sm font-bold text-gray-800">{displayRate}% {isMultiTerm ? 'per month' : 'for the term'}</p>
               </div>
               <div className="bg-gray-50 rounded-xl p-3">
                 <p className="text-xs text-gray-500">Duration</p>
-                <p className="text-sm font-bold text-gray-800">{displayDuration} days</p>
+                <p className="text-sm font-bold text-gray-800">{isMultiTerm ? `${multiMonths} months · ${displayRate}% monthly` : `${displayDuration} days`}</p>
               </div>
               <div className="bg-gray-50 rounded-xl p-3">
                 <p className="text-xs text-gray-500">Total Repayable</p>
                 <p className="text-sm font-bold text-gray-800">
-                  ₦{(Number(appInfo?.loan_amount_requested) * (1 + displayRate / 100)).toLocaleString()}
+                  ₦{totalRepayment.toLocaleString('en-NG', { maximumFractionDigits: 2 })}
                 </p>
               </div>
             </div>
@@ -237,7 +243,7 @@ export default function GuarantorForm() {
             <div className="bg-gray-50 rounded-lg p-4 text-xs text-gray-600 space-y-2">
               <p className="font-semibold text-gray-700">Guarantor Agreement</p>
               <p>By submitting this form, you confirm that you are aware of the loan application and agree to stand as guarantor.</p>
-              <p>Loan interest rate: <strong>{displayRate}%</strong> for <strong>{displayDuration} days</strong>.</p>
+              <p>Loan structure: <strong>{isMultiTerm ? `Multi-Term (${multiMonths} months)` : 'Single-Term'}</strong>. Interest: <strong>{displayRate}% {isMultiTerm ? 'per month on the original principal' : 'for the term'}</strong>. Total expected repayment: <strong>₦{totalRepayment.toLocaleString('en-NG', { maximumFractionDigits: 2 })}</strong>.</p>
               <p>In the event of default, a penalty of <strong>{penaltyRate}%</strong> interest applies for a new <strong>{settings?.loan_duration_days ?? 30}-day</strong> term while legal action is pursued.</p>
               <p>Repayable to: <strong>{settings?.repayment_account_name}</strong> · {settings?.repayment_bank} · {settings?.repayment_account_no}</p>
             </div>
