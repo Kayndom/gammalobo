@@ -154,6 +154,9 @@ export default function Applications() {
 
   async function generateApplicationLink() {
     if (!loanAmount) return
+    if (!appSettings) { alert('Loan settings are still loading. Please try again in a moment.'); return }
+    if (loanStructure === 'multi_term' && (!Number.isInteger(Number(multiTermMonths)) || Number(multiTermMonths) < 1 || Number(multiTermMonths) > 12)) { alert('Choose a multi-term duration between 1 and 12 months.'); return }
+    if (customRate && (!Number.isFinite(Number(customRate)) || Number(customRate) < 0)) { alert('Enter a valid interest rate.'); return }
     setGenerating(true)
     try {
       const { data: applicant, error: applicantError } = await supabase
