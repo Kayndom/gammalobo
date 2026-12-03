@@ -388,46 +388,54 @@ export default function LoaneeForm() {
                   <p className="font-semibold text-gray-700">Terms and Conditions</p>
                   {applicationData?.loan_structure === 'multi_term' ? (() => {
                     const principal = Number(applicationData.loan_amount_requested || 0)
-                    const months = Number(applicationData.multi_term_months || 1)
+                    const months = Math.max(1, Number(applicationData.multi_term_months || 1))
                     const rate = Number(applicationData.custom_interest_rate ?? settings?.standard_interest_rate ?? 18)
-                    const monthlyPrincipal = principal / months
-                    const monthlyInterest = principal * rate / 100
-                    const totalInterest = monthlyInterest * months
+                    const monthlyPrincipal = Math.round((principal / months) * 100) / 100
+                    const monthlyInterest = Math.round((principal * rate / 100) * 100) / 100
+                    const totalInterest = monthlyInterest * (months - 1) + (principal * rate / 100)
                     const totalRepayment = principal + totalInterest
                     const method = applicationData.penalty_method || 'none'
                     const penaltyRateValue = Number(applicationData.penalty_rate || 0)
                     const fixedFee = Number(applicationData.penalty_fixed_fee || 0)
                     const graceDays = Number(applicationData.penalty_grace_days || 0)
                     const cap = applicationData.penalty_cap_per_instalment
-                    const penaltyLabels = {
-                      none: 'No late-payment penalty',
-                      daily_percentage: `${penaltyRateValue}% per day on the unpaid instalment balance`,
-                      fixed_daily_fee: `${money(fixedFee)} per day for each overdue instalment`,
-                      one_time_percentage: `${penaltyRateValue}% of the unpaid instalment, charged once`,
-                      one_time_fixed_fee: `${money(fixedFee)} once per overdue instalment`,
-                      end_of_instalment_percentage: `${penaltyRateValue}% of the unpaid instalment at the next instalment assessment`,
+                    const money = value => `₦${Number(value || 0).toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                    const penaltyDescription = {
+                      none: 'No late-payment penalty is configured for this offer.',
+                      daily_percentage: penaltyRateValue + '% per day on the unpaid balance of each overdue instalment.',
+                      fixed_daily_fee: money(fixedFee) + ' for each day an instalment remains unpaid after the grace period.',
+                      one_time_percentage: penaltyRateValue + '% of the unpaid instalment balance, charged once when the penalty period begins.',
+                      one_time_fixed_fee: money(fixedFee) + ' once for each overdue instalment.',
+                      end_of_instalment_percentage: penaltyRateValue + '% of the unpaid instalment balance at the next scheduled instalment assessment, if still unpaid.'
                     }
                     return <>
-                      <p>Loan structure: <strong>Multi-term loan over {months} months</strong></p>
-                      <p>Loan principal: <strong>{money(principal)}</strong></p>
-                      <p>Interest rate: <strong>{rate}% per month</strong>, calculated as flat interest on the original principal.</p>
-                      <p>Monthly principal: <strong>{money(monthlyPrincipal)}</strong></p>
-                      <p>Monthly interest: <strong>{money(monthlyInterest)}</strong></p>
-                      <p>Expected monthly instalment: <strong>{money(monthlyPrincipal + monthlyInterest)}</strong></p>
-                      <p>Total interest over {months} months: <strong>{money(totalInterest)}</strong></p>
-                      <p>Total scheduled repayment: <strong>{money(totalRepayment)}</strong>, payable in {months} monthly instalments.</p>
-                      <p>Late-payment penalty: <strong>{penaltyLabels[method] || 'As stated in the loan agreement'}</strong>.</p>
-                      {method !== 'none' && <>
-                        <p>Grace period: <strong>{graceDays} day(s)</strong> after each instalment due date.</p>
-                        <p>Penalty cap: <strong>{cap === null || cap === undefined || cap === '' ? 'No per-instalment cap' : money(cap)}</strong>.</p>
-                      </>}
-                      <p>Penalties are separate from scheduled principal and interest. A late payment does not automatically renew or roll over this loan. Any rollover requires a separate proposal and your consent.</p>
+                      <p><strong>1. Loan structure and duration</strong></p>
+                      <p>This is a multi-term loan lasting {months} months. The principal is divided across {months} monthly instalments. The instalment due dates will be shown in your repayment schedule after approval and disbursement.</p>
+                      <p><strong>2. How interest is calculated</strong></p>
+                      <p>Interest is charged at {rate}% per month on the original principal of {money(principal)}. This is flat-rate interest: the monthly interest amount is based on the original principal, not a reducing balance.</p>
+                      <p>Monthly principal portion: <strong>{money(principal / months)}</strong>. Monthly interest: <strong>{money(principal * rate / 100)}</strong>. Indicative monthly instalment: <strong>{money((principal / months) + (principal * rate / 100))}</strong>.</p>
+                      <p>Total interest over the full term: <strong>{money(totalInterest)}</strong>. Total scheduled repayment: <strong>{money(totalRepayment)}</strong>.</p>
+                      <p><strong>3. Monthly payments and partial payments</strong></p>
+                      <p>Each scheduled instalment consists of its principal portion and that month's interest. Payments are allocated to the earliest outstanding instalment first. You may pay in full or make a partial payment; any unpaid portion remains outstanding and may attract a penalty under the rules below.</p>
+                      <p><strong>4. Late-payment penalties</strong></p>
+                      <p><strong>Penalty selected for this loan:</strong> {penaltyDescription[method] || 'As stated in the loan agreement'}</p>
+                      {method !== 'none' ? <>
+                        <p>You have a grace period of <strong>{graceDays} day(s)</strong> after each instalment due date before penalty assessment begins. Penalties are calculated separately for each overdue instalment.</p>
+                        <p>{method === 'daily_percentage' ? 'For a daily percentage penalty, the percentage is applied to the unpaid balance for each day it remains overdue. A payment that reduces the unpaid balance also reduces the base used for later daily percentage calculations.' : method === 'fixed_daily_fee' ? 'For a fixed daily fee, the stated amount is charged for each day the instalment remains overdue after the grace period; it is a fixed amount, not a percentage of the unpaid balance.' : method === 'one_time_percentage' ? 'The percentage is applied once to the unpaid instalment balance when the penalty period begins; it is not charged again every day.' : method === 'one_time_fixed_fee' ? 'The fixed fee is charged once for the overdue instalment; it is not charged again every day.' : 'The percentage is assessed at the next scheduled instalment assessment date if the earlier instalment still has an unpaid balance.'}</p>
+                        <p><strong>Maximum penalty per instalment:</strong> {cap === null || cap === undefined || cap === '' ? 'No per-instalment cap has been configured.' : money(cap) + ' in total for each instalment.'}</p>
+                        <p>Penalty charges are separate from principal and interest. They do not become loan principal and do not themselves earn interest. Paying all scheduled principal and interest may still leave a separate penalty amount payable. Any waiver must be authorised and recorded by REGNUM.</p>
+                      </> : <p>No late-payment penalty is configured for this offer. You are nevertheless expected to pay each instalment by its due date.</p>}
+                      <p><strong>5. Maturity and rollover</strong></p>
+                      <p>A rollover is <strong>not automatic</strong> and is not guaranteed. At maturity, REGNUM may review any unpaid principal, earned but unpaid interest and outstanding penalties. If a rollover is considered, you will receive a separate proposal showing the amount to be carried forward, the proposed new loan structure, duration and interest rate.</p>
+                      <p>You must review and explicitly accept the proposal before REGNUM can finalise it. You may decline. If accepted and finalised, the agreed outstanding amount becomes the principal of a new loan linked to the original loan. <strong>No new cash is disbursed</strong> as part of this process; it transfers the agreed outstanding liability into a new repayment arrangement. Your original loan and payment history remain on record.</p>
+                      <p>If the outstanding amount changes after you accept—for example, because a payment is recorded—the proposal must be updated and you must consent again. Until a new arrangement is formally finalised, the original loan obligations remain in place.</p>
                     </>
                   })() : <>
                     <p>Loan structure: <strong>Single-term loan</strong></p>
                     <p>Loan Interest Rate: <strong>{displayRate}%</strong> for the term</p>
                     <p>Duration: <strong>{displayDuration} days</strong></p>
-                    <p>Repayment is due at the end of the stated term. Any rollover must be separately agreed; it does not happen automatically.</p>
+                    <p>Repayment is due at the end of the stated term. Any rollover must be separately proposed and agreed; it does not happen automatically.</p>
+                    <p>Penalty for missed payment: <strong>{penaltyRate}%</strong> interest, subject to the applicable loan agreement.</p>
                   </>}
                   <p>Repayable to: <strong>{settings?.repayment_account_name}</strong> · {settings?.repayment_bank} · {settings?.repayment_account_no}</p>
                   <p>By submitting this form you confirm that you have reviewed and agree to the loan terms shown above.</p>
