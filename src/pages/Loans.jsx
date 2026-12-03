@@ -327,6 +327,9 @@ export default function Loans() {
 
   async function printReceipt(loan, payment) {
     const { data: settings } = await supabase.from('settings').select('*').single()
+    const { data: appTerms } = await supabase.from('applications').select('loan_structure,multi_term_months').eq('id', loan.application_id).maybeSingle()
+    const isMultiTerm = loan.loan_type === 'multi_term' || appTerms?.loan_structure === 'multi_term'
+    const months = Number(loan.term_months || appTerms?.multi_term_months || 0)
     const receiptNo = `RCP-${Date.now().toString().slice(-6)}`
     const win = window.open('', '_blank')
     win.document.write(`
@@ -392,6 +395,10 @@ export default function Loans() {
               <div class="row-value">${new Date(payment.payment_date).toLocaleDateString('en-NG', { day: 'numeric', month: 'long', year: 'numeric' })}</div>
             </div>
             <div class="row">
+              <div class="row-label">Loan Structure</div>
+              <div class="row-value">${isMultiTerm ? `MULTI-TERM · ${months} MONTHS` : "SINGLE-TERM"}</div>
+            </div>
+            <div class="row">
               <div class="row-label">Loan Total</div>
               <div class="row-value">₦${Number(loan.total_owed).toLocaleString()}</div>
             </div>
@@ -434,13 +441,19 @@ export default function Loans() {
     const { data: settings } = await supabase.from('settings').select('*').single()
     const { data: appData } = await supabase
       .from('applications')
-      .select('custom_interest_rate, custom_duration_days')
+      .select('custom_interest_rate, custom_duration_days, loan_structure, multi_term_months')
       .eq('id', loan.application_id)
       .single()
 
     const displayRate = loan.interest_rate
     const displayDuration = appData?.custom_duration_days || settings.loan_duration_days
     const penaltyRate = settings.penalty_interest_rate
+    const isMultiTerm = loan.loan_type === 'multi_term' || appData?.loan_structure === 'multi_term'
+    const termMonths = Number(loan.term_months || appData?.multi_term_months || 0)
+    const monthlyRate = Number(loan.monthly_interest_rate ?? displayRate)
+    const monthlyInterest = Number(loan.principal) * monthlyRate / 100
+    const monthlyInstalment = termMonths ? Number(loan.total_owed) / termMonths : 0
+
 
     const win = window.open('', '_blank')
     win.document.write(`
@@ -506,14 +519,16 @@ export default function Loans() {
         <div class="loan-summary">
           <div class="loan-summary-title">Loan Summary</div>
           <div class="loan-amount">₦${Number(loan.principal).toLocaleString()}</div><div class="loan-summary-title">${Number(loan.rollover_count || 0) > 0 ? "Current rollover capital" : "Original cash principal"}</div>
-          <div class="loan-grid">
+          <div class="loan-summary-title" style="color:white;margin-bottom:8px;">${isMultiTerm ? `MULTI-TERM LOAN · ${termMonths} MONTHS` : "SINGLE-TERM LOAN"}</div>
+        <div class="loan-grid">
             <div class="loan-item"><div class="loan-item-label">Total Repayment</div><div class="loan-item-value">₦${Number(loan.total_owed).toLocaleString()}</div></div>
             <div class="loan-item"><div class="loan-item-label">Interest Rate</div><div class="loan-item-value">${displayRate}%</div></div>
-            <div class="loan-item"><div class="loan-item-label">Duration</div><div class="loan-item-value">${displayDuration} days</div></div>
+            <div class="loan-item"><div class="loan-item-label">Duration</div><div class="loan-item-value">${isMultiTerm ? `${termMonths} months` : `${displayDuration} days`}</div></div>
             <div class="loan-item"><div class="loan-item-label">Interest Amount</div><div class="loan-item-value">₦${Number(loan.interest_amount).toLocaleString()}</div></div>
           </div>
         </div>
 
+        ${isMultiTerm ? `<div style="margin-top:10px;color:white;font-size:11px;line-height:1.6;">Monthly flat interest: ${monthlyRate}% · Monthly interest: ₦${monthlyInterest.toLocaleString("en-NG", { maximumFractionDigits: 2 })} · Monthly instalment: ₦${monthlyInstalment.toLocaleString("en-NG", { maximumFractionDigits: 2 })}</div>` : ""}
         <div class="two-col">
           <div class="section">
             <div class="section-title">Borrower Details</div>
@@ -799,6 +814,7 @@ export default function Loans() {
               <div className="flex justify-between items-start">
                 <div>
                   <h2 className="font-black text-gray-800 text-lg">{selectedLoan.applicants?.full_name}</h2>
+                  <p className="text-xs font-bold mt-1 text-slate-600">{selectedLoan.loan_type === "multi_term" ? `MULTI-TERM LOAN · ${selectedLoan.term_months || selectedLoan.term_instalments?.length || "—"} MONTHS` : "SINGLE-TERM LOAN"}</p>
                   <div className="flex items-center gap-2 mt-1">
                     <span className="px-2 py-1 rounded-lg text-xs font-semibold" style={getStatusStyle(selectedLoan.status)}>
                       {selectedLoan.status.replace('_', ' ').toUpperCase()}
