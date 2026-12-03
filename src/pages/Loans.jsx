@@ -97,6 +97,10 @@ export default function Loans() {
   const [showRolloverForm, setShowRolloverForm] = useState(false)
   const [rolloverForm, setRolloverForm] = useState({ startDate: '', rate: '', duration: '' })
   const [rollingOver, setRollingOver] = useState(false)
+  const [multiRolloverForm, setMultiRolloverForm] = useState({ structure: 'multi_term', months: '3', rate: '18' })
+  const [creatingProposal, setCreatingProposal] = useState(false)
+  const [consentLink, setConsentLink] = useState('')
+  const [rolloverRequests, setRolloverRequests] = useState([])
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState('all')
   const repaymentLock = useRef(false)
@@ -299,6 +303,67 @@ export default function Loans() {
       instalments: [...(prev.instalments || []), payment],
     }))
     fetchLoans()
+  }
+
+  async function createMultiTermRolloverProposal(loan, form) {
+    const months = Number(form.months)
+    const rate = Number(form.rate)
+    if (!['single_term', 'multi_term'].includes(form.structure) ||
+        (form.structure === 'multi_term' && (!Number.isInteger(months) || months < 1 || months > 12)) ||
+        !Number.isFinite(rate) || rate < 0) {
+      setMessage('Enter valid rollover structure, duration and interest rate.')
+      return
+    }
+    if (creatingProposal) return
+    setCreatingProposal(true)
+    setMessage('')
+    setConsentLink('')
+    try {
+      const token = crypto.randomUUID()
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))
+      const tokenHash = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('')
+      const { data, error } = await supabase.rpc('create_multi_term_rollover_request', {
+        p_loan_id: loan.id,
+        p_consent_token_hash: tokenHash,
+        p_structure: form.structure,
+        p_term_months: form.structure === 'multi_term' ? months : null,
+        p_interest_rate: rate,
+      })
+      if (error) throw error
+      const link = `${window.location.origin}/rollover-consent/${token}`
+      setConsentLink(link)
+      setRolloverRequests(prev => [{ ...data, consent_url: link }, ...prev])
+      setMessage('Proposal created. Send the consent link to the borrower. The original loan remains unchanged until the borrower accepts and you approve.')
+    } catch (error) {
+      setMessage(`Could not create rollover proposal: ${error.message}`)
+    } finally {
+      setCreatingProposal(false)
+    }
+  }
+
+  async function finalizeMultiTermRollover(requestId) {
+    if (!window.confirm('Confirm that you have reviewed the borrower’s acceptance and the liability reconciliation. This creates a linked loan without disbursing cash.')) return
+    setRollingOver(true)
+    setMessage('')
+    const { data, error } = await supabase.rpc('finalize_multi_term_rollover_request', { p_request_id: requestId })
+    setRollingOver(false)
+    if (error) {
+      setMessage(`Final approval failed: ${error.message}`)
+      return
+    }
+    setMessage(`Rollover completed. New loan: ${data.new_loan_id}. No cash was disbursed.`)
+    setRolloverRequests(prev => prev.map(item => item.id === requestId ? { ...item, status: 'completed', completed_loan_id: data.new_loan_id } : item))
+    await fetchLoans()
+  }
+
+  async function copyConsentLink() {
+    if (!consentLink) return
+    try {
+      await navigator.clipboard.writeText(consentLink)
+      setMessage('Borrower consent link copied.')
+    } catch {
+      setMessage('Copy failed. Select and copy the consent link manually.')
+    }
   }
 
   async function handleRollover(loan, form) {
@@ -1033,7 +1098,62 @@ export default function Loans() {
                 </div>
               )}
 
-              {(selectedLoan.status === 'active' || selectedLoan.status === 'overdue') && selectedLoan.outstanding_balance > 0 && (
+              {selectedLoan.loan_type === 'multi_term' &&
+                (selectedLoan.status === 'active' || selectedLoan.status === 'overdue') &&
+                selectedLoan.due_date && new Date(selectedLoan.due_date).toISOString().slice(0,10) <= new Date().toISOString().slice(0,10) && (
+                <div className="border-t pt-4 space-y-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-800">Maturity rollover review</h3>
+                    <p className="text-xs text-slate-500 mt-1">Create a proposal from unpaid principal, earned interest and accrued penalties. No rollover or cash disbursement occurs until the borrower consents and you approve.</p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 p-3 space-y-2">
+                    <p className="text-xs text-slate-600">Unpaid principal: <strong>₦{(selectedLoan.term_instalments || []).reduce((sum,t)=>sum+Math.max(0,Number(t.principal_due)-Number(t.principal_paid)),0).toLocaleString()}</strong></p>
+                    <p className="text-xs text-slate-600">Unpaid earned interest: <strong>₦{(selectedLoan.term_instalments || []).reduce((sum,t)=>sum+Math.max(0,Number(t.interest_due)-Number(t.interest_paid)),0).toLocaleString()}</strong></p>
+                    <p className="text-xs text-slate-600">Accrued penalties: <strong>₦{Number(selectedLoan.penalty_total || 0).toLocaleString()}</strong></p>
+                    <p className="text-sm font-bold text-slate-900">Proposed new principal: ₦{(Math.max(0,(selectedLoan.term_instalments || []).reduce((sum,t)=>sum+Number(t.principal_due)-Number(t.principal_paid),0)) + Math.max(0,(selectedLoan.term_instalments || []).reduce((sum,t)=>sum+Number(t.interest_due)-Number(t.interest_paid),0)) + Number(selectedLoan.penalty_total || 0)).toLocaleString()}</p>
+                  </div>
+                  <label className="block text-xs font-semibold text-slate-600">New loan structure
+                    <select value={multiRolloverForm.structure} onChange={e=>setMultiRolloverForm({...multiRolloverForm,structure:e.target.value})} className="mt-1 w-full border rounded-lg p-2.5 text-sm">
+                      <option value="single_term">Single-term · 1 month</option>
+                      <option value="multi_term">Multi-term · monthly instalments</option>
+                    </select>
+                  </label>
+                  {multiRolloverForm.structure === 'multi_term' && <label className="block text-xs font-semibold text-slate-600">Duration (months)
+                    <select value={multiRolloverForm.months} onChange={e=>setMultiRolloverForm({...multiRolloverForm,months:e.target.value})} className="mt-1 w-full border rounded-lg p-2.5 text-sm">
+                      {Array.from({length:12},(_,i)=><option key={i+1} value={String(i+1)}>{i+1} {i===0?'month':'months'}</option>)}
+                    </select>
+                  </label>}
+                  <label className="block text-xs font-semibold text-slate-600">New monthly / term interest rate (%)
+                    <input type="number" min="0" step="0.01" value={multiRolloverForm.rate} onChange={e=>setMultiRolloverForm({...multiRolloverForm,rate:e.target.value})} className="mt-1 w-full border rounded-lg p-2.5 text-sm"/>
+                  </label>
+                  {(() => {
+                    const base = Math.max(0,(selectedLoan.term_instalments || []).reduce((sum,t)=>sum+Number(t.principal_due)-Number(t.principal_paid)+Number(t.interest_due)-Number(t.interest_paid),0)) + Number(selectedLoan.penalty_total || 0)
+                    const months = multiRolloverForm.structure === 'multi_term' ? Number(multiRolloverForm.months) : 1
+                    const interest = base * Number(multiRolloverForm.rate || 0) / 100 * months
+                    return <div className="rounded-lg bg-slate-50 p-3 text-xs space-y-1">
+                      <p>New principal: <strong>₦{base.toLocaleString()}</strong></p>
+                      <p>New interest: <strong>₦{interest.toLocaleString()}</strong></p>
+                      <p>Estimated total: <strong>₦{(base+interest).toLocaleString()}</strong></p>
+                    </div>
+                  })()}
+                  <button disabled={creatingProposal} onClick={()=>createMultiTermRolloverProposal(selectedLoan,multiRolloverForm)} className="w-full rounded-xl bg-slate-900 text-white py-3 text-sm font-bold disabled:opacity-50">{creatingProposal?'Creating proposal…':'Create borrower consent proposal'}</button>
+                  {consentLink && <div className="rounded-lg border border-slate-200 p-3 space-y-2">
+                    <p className="text-xs font-bold text-slate-700">Borrower consent link</p>
+                    <input readOnly value={consentLink} className="w-full text-xs border rounded p-2 bg-slate-50"/>
+                    <div className="flex gap-2"><button onClick={copyConsentLink} className="flex-1 border rounded-lg py-2 text-xs font-semibold">Copy link</button>
+                    {selectedLoan.applicants?.phone && <a className="flex-1 text-center rounded-lg py-2 text-xs font-bold text-white bg-green-600" target="_blank" rel="noreferrer" href={`https://wa.me/${String(selectedLoan.applicants.phone).replace(/^0/,'234').replace(/\D/g,'')}?text=${encodeURIComponent('Please review and respond to your REGNUM loan rollover proposal: '+consentLink)}`}>Send on WhatsApp</a>}</div>
+                  </div>}
+                  {rolloverRequests.filter(r=>r.loan_id===selectedLoan.id).map(request=><div key={request.id} className="rounded-lg border p-3 text-xs flex items-center justify-between gap-2">
+                    <div><strong>Proposal #{request.request_number}</strong><p className="text-slate-500 mt-1">{request.status.replaceAll('_',' ')}</p></div>
+                    {request.status==='borrower_accepted' && <button disabled={rollingOver} onClick={()=>finalizeMultiTermRollover(request.id)} className="bg-slate-900 text-white rounded-lg px-3 py-2 font-bold">{rollingOver?'Processing…':'Approve rollover'}</button>}
+                  </div>)}
+                  {message && <p className="text-xs text-slate-700">{message}</p>}
+                </div>
+              )}
+
+              {selectedLoan.loan_type !== 'multi_term' &&
+                (selectedLoan.status === 'active' || selectedLoan.status === 'overdue') &&
+                selectedLoan.outstanding_balance > 0 && (
                 <div className="border-t pt-4 space-y-3">
                   {!showRolloverForm ? (
                     <button onClick={() => {
@@ -1049,7 +1169,7 @@ export default function Loans() {
                     <div className="rounded-xl border border-orange-200 p-4 space-y-3" style={{ background: '#fffbf5' }}>
                       <h3 className="text-sm font-bold text-gray-800">Set rollover terms</h3>
                       <label className="block text-xs font-semibold text-gray-600">Rollover start date
-                        <input type="date" value={rolloverForm.startDate} onChange={e => setRolloverForm({ ...rolloverForm, startDate: e.target.value })} className="mt-1 w-full border border-slate-200 rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-slate-500" />
+                        <input type="date" value={rolloverForm.startDate} onChange={e => setRolloverForm({ ...rolloverForm, startDate: e.target.value })} className="mt-1 w-full border border-slate-200 rounded-lg px-3 py-2.5 text-sm" />
                       </label>
                       <label className="block text-xs font-semibold text-gray-600">New interest rate (%)
                         <input type="number" min="0" step="0.01" value={rolloverForm.rate} onChange={e => setRolloverForm({ ...rolloverForm, rate: e.target.value })} className="mt-1 w-full border rounded-lg p-2 text-sm" />
@@ -1057,36 +1177,16 @@ export default function Loans() {
                       <label className="block text-xs font-semibold text-gray-600">New duration (days)
                         <input type="number" min="1" step="1" value={rolloverForm.duration} onChange={e => setRolloverForm({ ...rolloverForm, duration: e.target.value })} className="mt-1 w-full border rounded-lg p-2 text-sm" />
                       </label>
-                      {(() => {
-                        const principal = Number(selectedLoan.outstanding_balance || 0)
-                        const rate = Number(rolloverForm.rate)
-                        const duration = Number(rolloverForm.duration)
-                        const start = rolloverForm.startDate ? new Date(`${rolloverForm.startDate}T12:00:00`) : null
-                        const due = start && Number.isInteger(duration) && duration > 0 ? new Date(start) : null
-                        if (due) due.setDate(due.getDate() + duration)
-                        const valid = !!start && !Number.isNaN(start.getTime()) && Number.isFinite(rate) && rate >= 0 && Number.isInteger(duration) && duration > 0
-                        return <div className="rounded-lg bg-white p-3 text-xs space-y-1">
-                          <p>New principal: <strong>₦{principal.toLocaleString()}</strong></p>
-                          <p>New interest: <strong>{valid ? `₦${(principal * rate / 100).toLocaleString()}` : '—'}</strong></p>
-                          <p>New total owed: <strong>{valid ? `₦${(principal * (1 + rate / 100)).toLocaleString()}` : '—'}</strong></p>
-                          <p>New due date: <strong>{valid && due ? due.toLocaleDateString('en-NG', { day: 'numeric', month: 'long', year: 'numeric' }) : '—'}</strong></p>
-                        </div>
-                      })()}
                       {message && <p className="text-xs text-red-600">{message}</p>}
                       <div className="flex gap-2">
                         <button onClick={() => { setShowRolloverForm(false); setMessage('') }} className="flex-1 border rounded-lg py-2 text-sm font-semibold">Cancel</button>
-                        <button disabled={rollingOver || !rolloverForm.startDate || !Number.isFinite(Number(rolloverForm.rate)) || Number(rolloverForm.rate) < 0 || !Number.isInteger(Number(rolloverForm.duration)) || Number(rolloverForm.duration) < 1} onClick={() => {
-                          if (window.confirm('Confirm this rollover using the terms shown above?')) handleRollover(selectedLoan, rolloverForm)
-                        }} className="flex-1 text-white rounded-lg py-2 text-sm font-bold disabled:opacity-50" style={{ background: '#c2410c' }}>
-                          {rollingOver ? 'Processing…' : 'Confirm rollover'}
-                        </button>
+                        <button disabled={rollingOver} onClick={() => { if (window.confirm('Confirm this rollover?')) handleRollover(selectedLoan, rolloverForm) }} className="flex-1 text-white rounded-lg py-2 text-sm font-bold disabled:opacity-50" style={{ background: '#c2410c' }}>{rollingOver?'Processing…':'Confirm rollover'}</button>
                       </div>
                     </div>
                   )}
                   {selectedLoan.guarantors?.phone && <a href={getWhatsAppRolloverLink(selectedLoan, appSettings)} target="_blank" rel="noopener noreferrer" className="w-full flex items-center justify-center gap-2 py-2 rounded-xl text-sm font-bold" style={{ background: '#25d366', color: 'white' }}>📱 Notify Guarantor on WhatsApp</a>}
-                  <p className="text-xs text-gray-400 text-center">Notify guarantor before or after rolling over</p>
                 </div>
-              )}
+              )}}
 
               </section>
             </div>
