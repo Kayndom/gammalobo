@@ -114,13 +114,32 @@ export default function Loans() {
     if (data) {
       const multiIds = data.filter(l => l.loan_type === 'multi_term').map(l => l.id)
       let schedules = []
+      let penaltyEntries = []
       if (multiIds.length) {
-        const { data: rows, error: scheduleError } = await supabase
-          .from('loan_term_instalments').select('*').in('loan_id', multiIds).order('instalment_number')
+        // Accrual is idempotent and runs when the admin opens Loans; the ledger
+        // remains separate from scheduled principal and interest.
+        for (const loanId of multiIds) {
+          const { error: accrualError } = await supabase.rpc('accrue_multi_term_penalties', { p_loan_id: loanId })
+          if (accrualError) console.error('Penalty accrual could not be refreshed:', accrualError)
+        }
+        const [{ data: rows, error: scheduleError }, { data: penalties, error: penaltyError }] = await Promise.all([
+          supabase.from('loan_term_instalments').select('*').in('loan_id', multiIds).order('instalment_number'),
+          supabase.from('loan_penalty_entries').select('*').in('loan_id', multiIds).order('effective_date'),
+        ])
         if (scheduleError) console.error('Could not load multi-term schedules:', scheduleError)
+        if (penaltyError) console.error('Could not load penalty entries:', penaltyError)
         schedules = rows || []
+        penaltyEntries = penalties || []
       }
-      setLoans(data.map(l => ({ ...l, term_instalments: schedules.filter(s => s.loan_id === l.id) })))
+      setLoans(data.map(l => ({
+        ...l,
+        term_instalments: schedules.filter(s => s.loan_id === l.id).map(term => ({
+          ...term,
+          penalty_total: penaltyEntries.filter(entry => entry.term_instalment_id === term.id).reduce((sum, entry) => sum + Number(entry.amount || 0), 0),
+        })),
+        penalty_entries: penaltyEntries.filter(entry => entry.loan_id === l.id),
+        penalty_total: penaltyEntries.filter(entry => entry.loan_id === l.id).reduce((sum, entry) => sum + Number(entry.amount || 0), 0),
+      })))
     }
     setLoading(false)
   }
@@ -918,12 +937,19 @@ export default function Loans() {
                 </div>
               )}
 
+              {selectedLoan.loan_type === 'multi_term' && (
+                <div className="rounded-xl border border-orange-100 bg-orange-50/60 p-3">
+                  <p className="text-xs font-semibold text-orange-800">Total accrued instalment penalties</p>
+                  <p className="text-lg font-black text-orange-900">₦{Number(selectedLoan.penalty_total || 0).toLocaleString()}</p>
+                  <p className="text-[11px] text-orange-700 mt-1">Tracked separately from scheduled principal and interest. Penalties are included in the maturity reconciliation, not silently added to regular repayment balance.</p>
+                </div>
+              )}
               {selectedLoan.loan_type === 'multi_term' && selectedLoan.term_instalments?.length > 0 && (
                 <div className="border-t pt-4">
                   <h3 className="text-sm font-bold text-gray-700 mb-3">Monthly Repayment Schedule</h3>
                   <div className="space-y-2">{selectedLoan.term_instalments.map(term => (
                     <div key={term.id} className="rounded-xl border p-3 flex justify-between gap-3 items-center">
-                      <div><p className="text-xs font-bold text-slate-700">Month {term.instalment_number} · Due {new Date(`${term.due_date}T00:00:00`).toLocaleDateString('en-NG', { day: 'numeric', month: 'short', year: 'numeric' })}</p><p className="text-xs text-slate-500 mt-1">Principal ₦{Number(term.principal_due).toLocaleString()} · Interest ₦{Number(term.interest_due).toLocaleString()}</p><p className="text-xs text-slate-500">Paid ₦{Number(term.amount_paid).toLocaleString()} · Balance ₦{Number(term.outstanding_amount).toLocaleString()}</p></div>
+                      <div><p className="text-xs font-bold text-slate-700">Month {term.instalment_number} · Due {new Date(`${term.due_date}T00:00:00`).toLocaleDateString('en-NG', { day: 'numeric', month: 'short', year: 'numeric' })}</p><p className="text-xs text-slate-500 mt-1">Principal ₦{Number(term.principal_due).toLocaleString()} · Interest ₦{Number(term.interest_due).toLocaleString()}</p><p className="text-xs text-slate-500">Paid ₦{Number(term.amount_paid).toLocaleString()} · Balance ₦{Number(term.outstanding_amount).toLocaleString()}</p><p className="text-xs text-orange-700">Penalty accrued: ₦{Number(term.penalty_total || 0).toLocaleString()}</p></div>
                       <span className={`text-xs font-semibold px-2 py-1 rounded-lg ${term.status === 'paid' ? 'bg-green-100 text-green-700' : term.status === 'overdue' ? 'bg-red-100 text-red-700' : term.status === 'partially_paid' ? 'bg-blue-100 text-blue-700' : 'bg-slate-100 text-slate-600'}`}>{term.status.replace('_', ' ').toUpperCase()}</span>
                     </div>
                   ))}</div>
