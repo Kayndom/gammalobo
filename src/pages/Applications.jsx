@@ -39,6 +39,10 @@ function ApplicationDetail({ app, onClose }) {
                 <p className="text-xs text-gray-400">Status</p>
                 <p className="font-bold text-gray-800">{app.status?.replace(/_/g, ' ').toUpperCase()}</p>
               </div>
+              <div className="bg-slate-50 rounded-lg p-3">
+                <p className="text-xs text-gray-400">Requested Loan Structure</p>
+                <p className="font-bold text-gray-800">{app.loan_structure === 'multi_term' ? `Multi-Term · ${app.multi_term_months || '—'} months` : 'Single-Term'}</p>
+              </div>
               {app.custom_interest_rate && (
                 <div className="bg-orange-50 rounded-lg p-3">
                   <p className="text-xs text-gray-400">Custom Rate</p>
@@ -361,6 +365,7 @@ export default function Applications() {
                       <p className="text-sm text-gray-500">
                         Loan Amount: <span className="font-medium text-gray-700">₦{Number(app.loan_amount_requested).toLocaleString()}</span>
                       </p>
+                      <p className="text-sm text-gray-500">Requested Structure: <span className="font-medium text-slate-700">{app.loan_structure === 'multi_term' ? `Multi-Term · ${app.multi_term_months || '—'} months` : 'Single-Term'}</span></p>
                       {app.custom_interest_rate && (
                         <p className="text-sm text-gray-500">Custom Rate: <span className="font-medium text-orange-600">{app.custom_interest_rate}%</span></p>
                       )}
