@@ -1,5 +1,9 @@
 -- Allow separately recording accrued penalty payments without corrupting
 -- the scheduled principal/interest allocation ledger.
+alter table public.instalments
+  add column if not exists payment_category text not null default 'repayment'
+  check (payment_category in ('repayment','penalty'));
+
 alter table public.loan_penalty_entries
   drop constraint if exists loan_penalty_entries_entry_type_check;
 alter table public.loan_penalty_entries
@@ -25,7 +29,6 @@ declare
   v_apply numeric(14,2);
   v_penalty_balance numeric(14,2);
   v_schedule_balance numeric(14,2);
-  v_new_paid numeric(14,2);
   v_new_status text;
 begin
   if auth.uid() is null or not public.is_regnum_admin() then
@@ -58,10 +61,10 @@ begin
 
   insert into public.instalments (
     loan_id,amount_paid,allocated_principal,allocated_interest,
-    rollover_number,payment_date,note
+    rollover_number,payment_date,note,payment_category
   ) values (
     p_loan_id,round(p_amount,2),0,0,0,p_payment_date,
-    coalesce(nullif(trim(p_note),''),'Penalty payment')
+    coalesce(nullif(trim(p_note),''),'Penalty payment'),'penalty'
   ) returning id into v_payment_id;
 
   v_remaining := round(p_amount,2);
@@ -99,7 +102,6 @@ begin
   select greatest(0,coalesce(sum(amount),0)) into v_penalty_balance
   from public.loan_penalty_entries where loan_id=p_loan_id;
 
-  v_new_paid := coalesce(v_loan.amount_paid,0)+round(p_amount,2);
   v_new_status := case
     when v_schedule_balance <= 0.009 and v_penalty_balance <= 0.009 then 'settled'
     when exists (
@@ -110,8 +112,7 @@ begin
   end;
 
   update public.loans
-  set amount_paid=v_new_paid,
-      outstanding_balance=greatest(0,v_schedule_balance),
+  set outstanding_balance=greatest(0,v_schedule_balance),
       status=v_new_status
   where id=p_loan_id;
 
@@ -129,7 +130,7 @@ begin
   end if;
 
   return jsonb_build_object(
-    'instalment_id',v_payment_id,'amount_paid',v_new_paid,
+    'instalment_id',v_payment_id,'amount_paid',coalesce(v_loan.amount_paid,0),
     'outstanding_balance',greatest(0,v_schedule_balance),
     'outstanding_penalties',v_penalty_balance,'status',v_new_status,
     'allocated_principal',0,'allocated_interest',0,'rollover_number',0
