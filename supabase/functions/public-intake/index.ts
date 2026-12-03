@@ -159,6 +159,18 @@ Deno.serve(async (req) => {
       const previousId = keep ? body.previousGuarantorId : null;
       if (keep && !validToken(previousId)) return fail("Please verify the previous guarantor again.", 400, headers);
 
+      // Loan structure and duration are controlled by the administrator when the link is created.
+      // Ignore any client-supplied term values and reload the immutable invitation terms.
+      const { data: preset, error: presetError } = await db.from("applications")
+        .select("loan_structure,multi_term_months")
+        .eq("loanee_token", token)
+        .eq("status", "pending_loanee")
+        .maybeSingle();
+      if (presetError) throw presetError;
+      if (!preset) return fail("Invalid or expired application link.", 404, headers);
+      form.loan_structure = preset.loan_structure ?? "single";
+      form.multi_term_months = preset.loan_structure === "multi_term" ? preset.multi_term_months : null;
+
       // One Postgres transaction creates/updates the applicant and guarantor,
       // then advances the invitation. A failure rolls back every write.
       const { data, error } = await db.rpc("submit_public_application", {
