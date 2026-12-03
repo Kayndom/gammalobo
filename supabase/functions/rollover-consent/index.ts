@@ -56,6 +56,11 @@ Deno.serve(async (req) => {
       .eq("consent_token_hash", hash).maybeSingle();
     if (error) throw error;
     if (!request) return json({ error: "This consent link is invalid or has expired." }, 404, headers);
+    const sentAt = request.consent_sent_at ? new Date(request.consent_sent_at).getTime() : 0;
+    const consentExpired = !sentAt || Date.now() - sentAt > 7 * 24 * 60 * 60 * 1000;
+    if (consentExpired) {
+      return json({ error: "This consent link has expired. Please contact REGNUM for an updated proposal." }, 410, headers);
+    }
 
     if (body.action === "load") {
       if (request.status !== "awaiting_borrower_consent") {
