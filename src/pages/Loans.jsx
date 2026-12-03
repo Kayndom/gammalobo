@@ -99,6 +99,7 @@ export default function Loans() {
   const [rollingOver, setRollingOver] = useState(false)
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState('all')
+  const [termChoices, setTermChoices] = useState({})
   const repaymentLock = useRef(false)
   const rolloverLock = useRef(false)
 
@@ -106,11 +107,22 @@ export default function Loans() {
 
   async function fetchLoans() {
     await supabase.rpc('check_overdue_loans')
+    await supabase.rpc('check_overdue_multi_term_loans')
     const { data } = await supabase
       .from('loans')
       .select(`*, applicants(*), guarantors(*), instalments(*), loan_logs(*)`)
       .order('created_at', { ascending: false })
-    if (data) setLoans(data)
+    if (data) {
+      const multiIds = data.filter(l => l.loan_type === 'multi_term').map(l => l.id)
+      let schedules = []
+      if (multiIds.length) {
+        const { data: rows, error: scheduleError } = await supabase
+          .from('loan_term_instalments').select('*').in('loan_id', multiIds).order('instalment_number')
+        if (scheduleError) console.error('Could not load multi-term schedules:', scheduleError)
+        schedules = rows || []
+      }
+      setLoans(data.map(l => ({ ...l, term_instalments: schedules.filter(s => s.loan_id === l.id) })))
+    }
     setLoading(false)
   }
 
@@ -139,6 +151,31 @@ export default function Loans() {
 
   async function createLoanFromApplication(app) {
     setDisbursing(app.id)
+    const choice = termChoices[app.id] || { type: 'single', months: 3, rate: app.custom_interest_rate || appSettings?.standard_interest_rate || 18 }
+    if (choice.type === 'multi') {
+      const months = Number(choice.months)
+      const rate = Number(choice.rate)
+      if (!Number.isInteger(months) || months < 1 || months > 12 || !Number.isFinite(rate) || rate < 0) {
+        setMessage('Choose a valid term (1–12 months) and monthly interest rate.')
+        setDisbursing(null)
+        return
+      }
+      const { data: loanData, error: multiError } = await supabase.rpc('create_multi_term_loan', {
+        p_application_id: app.id, p_monthly_interest_rate: rate, p_term_months: months,
+      })
+      if (multiError) {
+        setMessage(`Multi-term disbursement failed: ${multiError.message}`)
+        setDisbursing(null)
+        return
+      }
+      const { data: schedules, error: scheduleError } = await supabase.from('loan_term_instalments').select('*').eq('loan_id', loanData.id).order('instalment_number')
+      if (scheduleError) console.error('Loan created but schedule fetch failed:', scheduleError)
+      await logLoanToSheets(loanData, app.applicants, app.guarantors)
+      setMessage('Multi-term loan disbursed and monthly schedule created.')
+      setDisbursing(null)
+      await fetchLoans()
+      return
+    }
     const { data: settings } = await supabase.from('settings').select('*').single()
     const principal = app.loan_amount_requested
     const rate = app.custom_interest_rate || settings.standard_interest_rate
@@ -194,7 +231,8 @@ export default function Loans() {
       return
     }
 
-    const { data: result, error } = await supabase.rpc('record_loan_repayment', {
+    const repaymentRpc = selectedLoan.loan_type === 'multi_term' ? 'record_multi_term_repayment' : 'record_loan_repayment'
+    const { data: result, error } = await supabase.rpc(repaymentRpc, {
       p_loan_id: selectedLoan.id,
       p_amount: amount,
       p_payment_date: instalment.date,
@@ -231,6 +269,10 @@ export default function Loans() {
     setInstalment({ amount: '', date: '', note: '' })
     setMessage('Payment recorded successfully')
     setAdding(false)
+    if (selectedLoan.loan_type === 'multi_term') {
+      const { data: scheduleRows } = await supabase.from('loan_term_instalments').select('*').eq('loan_id', selectedLoan.id).order('instalment_number')
+      setSelectedLoan(prev => ({ ...prev, term_instalments: scheduleRows || [] }))
+    }
     setSelectedLoan(prev => ({
       ...prev,
       amount_paid: Number(result.amount_paid),
@@ -671,26 +713,34 @@ export default function Loans() {
               <span>⏳</span> Approved Applications — Awaiting Disbursement
             </h2>
             <div className="space-y-3">
-              {approvedApps.map(app => (
-                <div key={app.id} className="flex justify-between items-center bg-white rounded-xl p-4 shadow-sm">
-                  <div>
-                    <p className="font-semibold text-gray-800">{app.applicants?.full_name}</p>
-                    <p className="text-sm text-gray-500">
-                      ₦{Number(app.loan_amount_requested).toLocaleString()}
-                      {app.custom_interest_rate && <span className="ml-2 text-orange-500">· {app.custom_interest_rate}% rate</span>}
-                      {app.custom_duration_days && <span className="ml-1 text-orange-500">· {app.custom_duration_days} days</span>}
-                    </p>
+              {approvedApps.map(app => {
+                const choice = termChoices[app.id] || { type: 'single', months: 3, rate: app.custom_interest_rate || appSettings?.standard_interest_rate || 18 }
+                const principal = Number(app.loan_amount_requested || 0)
+                const monthlyInterest = principal * Number(choice.rate || 0) / 100
+                const totalInterest = monthlyInterest * Number(choice.months || 1)
+                return (
+                  <div key={app.id} className="bg-white rounded-xl p-4 shadow-sm space-y-3">
+                    <div className="flex justify-between items-center gap-3 flex-wrap">
+                      <div>
+                        <p className="font-semibold text-gray-800">{app.applicants?.full_name}</p>
+                        <p className="text-sm text-gray-500">₦{principal.toLocaleString()}{app.custom_interest_rate && <span className="ml-2 text-orange-500">· {app.custom_interest_rate}% rate</span>}{app.custom_duration_days && <span className="ml-1 text-orange-500">· {app.custom_duration_days} days</span>}</p>
+                      </div>
+                      <button onClick={() => createLoanFromApplication(app)} disabled={disbursing === app.id} className="text-white px-4 py-2 rounded-xl text-sm font-bold hover:opacity-90 transition disabled:opacity-50" style={{ background: 'linear-gradient(135deg, #1e3a5f, #2d5282)' }}>
+                        {disbursing === app.id ? 'Processing...' : 'Confirm Disbursement'}
+                      </button>
+                    </div>
+                    <div className="border-t pt-3 flex flex-wrap items-center gap-3 text-xs">
+                      <label className="font-semibold text-slate-600">Loan structure</label>
+                      <select value={choice.type} onChange={e => setTermChoices(prev => ({ ...prev, [app.id]: { ...choice, type: e.target.value } }))} className="border rounded-lg px-3 py-2 bg-white"><option value="single">Single-term (existing)</option><option value="multi">Multi-term (monthly)</option></select>
+                      {choice.type === 'multi' && <>
+                        <label className="text-slate-600">Months</label><select value={choice.months} onChange={e => setTermChoices(prev => ({ ...prev, [app.id]: { ...choice, months: Number(e.target.value) } }))} className="border rounded-lg px-3 py-2 bg-white">{Array.from({ length: 12 }, (_, i) => <option key={i + 1} value={i + 1}>{i + 1} month{i ? 's' : ''}</option>)}</select>
+                        <label className="text-slate-600">Monthly interest (%)</label><input type="number" min="0" step="0.01" value={choice.rate} onChange={e => setTermChoices(prev => ({ ...prev, [app.id]: { ...choice, rate: e.target.value } }))} className="border rounded-lg px-3 py-2 w-24" />
+                        <p className="w-full text-slate-500">Monthly interest: ₦{monthlyInterest.toLocaleString('en-NG')} · Total interest: ₦{totalInterest.toLocaleString('en-NG')} · Total repayment: ₦{(principal + totalInterest).toLocaleString('en-NG')}</p>
+                      </>}
+                    </div>
                   </div>
-                  <button
-                    onClick={() => createLoanFromApplication(app)}
-                    disabled={disbursing === app.id}
-                    className="text-white px-4 py-2 rounded-xl text-sm font-bold hover:opacity-90 transition disabled:opacity-50"
-                    style={{ background: 'linear-gradient(135deg, #1e3a5f, #2d5282)' }}
-                  >
-                    {disbursing === app.id ? 'Processing...' : 'Confirm Disbursement'}
-                  </button>
-                </div>
-              ))}
+                )
+              })}
             </div>
           </div>
         )}
@@ -885,6 +935,17 @@ export default function Loans() {
                 </div>
               )}
 
+              {selectedLoan.loan_type === 'multi_term' && selectedLoan.term_instalments?.length > 0 && (
+                <div className="border-t pt-4">
+                  <h3 className="text-sm font-bold text-gray-700 mb-3">Monthly Repayment Schedule</h3>
+                  <div className="space-y-2">{selectedLoan.term_instalments.map(term => (
+                    <div key={term.id} className="rounded-xl border p-3 flex justify-between gap-3 items-center">
+                      <div><p className="text-xs font-bold text-slate-700">Month {term.instalment_number} · Due {new Date(`${term.due_date}T00:00:00`).toLocaleDateString('en-NG', { day: 'numeric', month: 'short', year: 'numeric' })}</p><p className="text-xs text-slate-500 mt-1">Principal ₦{Number(term.principal_due).toLocaleString()} · Interest ₦{Number(term.interest_due).toLocaleString()}</p><p className="text-xs text-slate-500">Paid ₦{Number(term.amount_paid).toLocaleString()} · Balance ₦{Number(term.outstanding_amount).toLocaleString()}</p></div>
+                      <span className={`text-xs font-semibold px-2 py-1 rounded-lg ${term.status === 'paid' ? 'bg-green-100 text-green-700' : term.status === 'overdue' ? 'bg-red-100 text-red-700' : term.status === 'partially_paid' ? 'bg-blue-100 text-blue-700' : 'bg-slate-100 text-slate-600'}`}>{term.status.replace('_', ' ').toUpperCase()}</span>
+                    </div>
+                  ))}</div>
+                </div>
+              )}
               {selectedLoan.instalments?.length > 0 && (
                 <div>
                   <h3 className="text-sm font-bold text-gray-700 mb-3">Payment History</h3>
