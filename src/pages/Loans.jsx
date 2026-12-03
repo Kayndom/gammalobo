@@ -37,6 +37,11 @@ function LoanLedger({ loanId, loan, onPrint }) {
 
   const activityStyles = {
     disbursement: { color: '#1e3a5f', bg: '#eff6ff', label: '🏦 Loan Disbursed' },
+    penalty_payment: { color: '#0f766e', bg: '#f0fdfa', label: 'Penalty Payment' },
+    penalty_waiver: { color: '#64748b', bg: '#f1f5f9', label: 'Penalty Waiver' },
+    penalty_outstanding: { color: '#c2410c', bg: '#fff7ed', label: 'Penalty Outstanding' },
+    rollover_transfer: { color: '#7c3aed', bg: '#f5f3ff', label: 'Rollover Transfer' },
+    rollover_origin: { color: '#7c3aed', bg: '#f5f3ff', label: 'Rollover Origin' },
     payment: { color: '#16a34a', bg: '#f0fdf4', label: '💳 Payment Received' },
     settled: { color: '#16a34a', bg: '#f0fdf4', label: '✅ Loan Settled' },
     overdue: { color: '#dc2626', bg: '#fef2f2', label: '⚠️ Loan Overdue' },
@@ -89,6 +94,8 @@ export default function Loans() {
   const [loading, setLoading] = useState(true)
   const [selectedLoan, setSelectedLoan] = useState(null)
   const [instalment, setInstalment] = useState({ amount: '', date: '', note: '' })
+  const [penaltyPayment, setPenaltyPayment] = useState({ amount: '', date: '', note: '' })
+  const [recordingPenaltyPayment, setRecordingPenaltyPayment] = useState(false)
   const [adding, setAdding] = useState(false)
   const [message, setMessage] = useState('')
   const [approvedApps, setApprovedApps] = useState([])
@@ -327,6 +334,56 @@ export default function Loans() {
       instalments: [...(prev.instalments || []), payment],
     }))
     fetchLoans()
+  }
+
+  async function recordPenaltyPayment() {
+    if (!selectedLoan || selectedLoan.loan_type !== 'multi_term' || recordingPenaltyPayment) return
+    const amount = Number(String(penaltyPayment.amount).replace(/,/g, ''))
+    if (!Number.isFinite(amount) || amount <= 0 || !penaltyPayment.date) {
+      setMessage('Enter a valid penalty payment amount and date.')
+      return
+    }
+    setRecordingPenaltyPayment(true)
+    setMessage('')
+    const { data, error } = await supabase.rpc('record_multi_term_penalty_payment', {
+      p_loan_id: selectedLoan.id,
+      p_amount: amount,
+      p_payment_date: penaltyPayment.date,
+      p_note: penaltyPayment.note || null,
+    })
+    setRecordingPenaltyPayment(false)
+    if (error) {
+      setMessage(`Penalty payment was not recorded: ${error.message}`)
+      return
+    }
+    setPenaltyPayment({ amount: '', date: '', note: '' })
+    setMessage(`Penalty payment recorded. Remaining penalties: ₦${Number(data.outstanding_penalties || 0).toLocaleString()}`)
+    await fetchLoans()
+  }
+
+  async function waiveTermPenalty(term) {
+    const entry = (selectedLoan?.penalty_entries || []).find(item =>
+      item.term_instalment_id === term.id && ['accrual','adjustment'].includes(item.entry_type)
+    )
+    if (!entry || Number(term.penalty_total || 0) <= 0) {
+      setMessage('No outstanding penalty entry was found for this instalment.')
+      return
+    }
+    const reason = window.prompt('Enter the reason for waiving this instalment penalty:')
+    if (!reason || !reason.trim()) return
+    const amount = Number(term.penalty_total || 0)
+    if (!window.confirm(`Waive ₦${amount.toLocaleString()} penalty for instalment ${term.instalment_number}?`)) return
+    const { error } = await supabase.rpc('waive_multi_term_penalty', {
+      p_entry_id: entry.id,
+      p_amount: amount,
+      p_reason: reason.trim(),
+    })
+    if (error) {
+      setMessage(`Penalty waiver failed: ${error.message}`)
+      return
+    }
+    setMessage('Penalty waiver recorded with an audit reason.')
+    await fetchLoans()
   }
 
   async function createMultiTermRolloverProposal(loan, form) {
@@ -1038,7 +1095,7 @@ export default function Loans() {
                   <h3 className="text-sm font-bold text-gray-700 mb-3">Monthly Repayment Schedule</h3>
                   <div className="space-y-2">{selectedLoan.term_instalments.map(term => (
                     <div key={term.id} className="rounded-xl border p-3 flex justify-between gap-3 items-center">
-                      <div><p className="text-xs font-bold text-slate-700">Month {term.instalment_number} · Due {new Date(`${term.due_date}T00:00:00`).toLocaleDateString('en-NG', { day: 'numeric', month: 'short', year: 'numeric' })}</p><p className="text-xs text-slate-500 mt-1">Principal ₦{Number(term.principal_due).toLocaleString()} · Interest ₦{Number(term.interest_due).toLocaleString()}</p><p className="text-xs text-slate-500">Paid ₦{Number(term.amount_paid).toLocaleString()} · Balance ₦{Number(term.outstanding_amount).toLocaleString()}</p><p className="text-xs text-orange-700">Penalty accrued: ₦{Number(term.penalty_total || 0).toLocaleString()}</p></div>
+                      <div><p className="text-xs font-bold text-slate-700">Month {term.instalment_number} · Due {new Date(`${term.due_date}T00:00:00`).toLocaleDateString('en-NG', { day: 'numeric', month: 'short', year: 'numeric' })}</p><p className="text-xs text-slate-500 mt-1">Principal ₦{Number(term.principal_due).toLocaleString()} · Interest ₦{Number(term.interest_due).toLocaleString()}</p><p className="text-xs text-slate-500">Paid ₦{Number(term.amount_paid).toLocaleString()} · Balance ₦{Number(term.outstanding_amount).toLocaleString()}</p><p className="text-xs text-orange-700">Penalty accrued: ₦{Number(term.penalty_total || 0).toLocaleString()}</p>{Number(term.penalty_total || 0)>0 && <button onClick={()=>waiveTermPenalty(term)} className="mt-1 text-xs font-semibold text-slate-600 underline">Waive penalty (with reason)</button>}</div>
                       <span className={`text-xs font-semibold px-2 py-1 rounded-lg ${term.status === 'paid' ? 'bg-green-100 text-green-700' : term.status === 'overdue' ? 'bg-red-100 text-red-700' : term.status === 'partially_paid' ? 'bg-blue-100 text-blue-700' : 'bg-slate-100 text-slate-600'}`}>{term.status.replace('_', ' ').toUpperCase()}</span>
                     </div>
                   ))}</div>
@@ -1119,6 +1176,22 @@ export default function Loans() {
                       {adding ? 'Recording...' : 'Record Payment'}
                     </button>
                   </div>
+                </div>
+              )}
+
+              {selectedLoan.loan_type === 'multi_term' &&
+                (selectedLoan.status === 'active' || selectedLoan.status === 'overdue') &&
+                Number(selectedLoan.penalty_total || 0) > 0 && (
+                <div className="border-t pt-4 space-y-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-800">Record penalty payment</h3>
+                    <p className="text-xs text-slate-500 mt-1">This records payment against accrued penalties only. It does not reduce the scheduled principal or interest balance.</p>
+                    <p className="text-sm font-bold text-orange-700 mt-1">Accrued penalties: ₦{Number(selectedLoan.penalty_total || 0).toLocaleString()}</p>
+                  </div>
+                  <input type="text" placeholder="Penalty amount (₦)" value={penaltyPayment.amount} onChange={e=>setPenaltyPayment({...penaltyPayment,amount:e.target.value.replace(/[^0-9.]/g,'')})} className="w-full border rounded-xl px-4 py-2 text-sm"/>
+                  <input type="date" value={penaltyPayment.date} onChange={e=>setPenaltyPayment({...penaltyPayment,date:e.target.value})} className="w-full border rounded-xl px-4 py-2 text-sm"/>
+                  <input type="text" placeholder="Note (optional)" value={penaltyPayment.note} onChange={e=>setPenaltyPayment({...penaltyPayment,note:e.target.value})} className="w-full border rounded-xl px-4 py-2 text-sm"/>
+                  <button onClick={recordPenaltyPayment} disabled={recordingPenaltyPayment} className="w-full rounded-xl bg-teal-700 text-white py-2 text-sm font-bold disabled:opacity-50">{recordingPenaltyPayment?'Recording…':'Record penalty payment'}</button>
                 </div>
               )}
 
