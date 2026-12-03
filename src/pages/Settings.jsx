@@ -38,6 +38,11 @@ const [restoreResult, setRestoreResult] = useState(null)
   }
 
   async function handleSave() {
+    const expiryDays = Number(settings.rollover_consent_expiry_days ?? 7)
+    if (!Number.isInteger(expiryDays) || expiryDays < 1 || expiryDays > 30) {
+      setMessage('Consent link expiry must be a whole number between 1 and 30 days')
+      return
+    }
     setSaving(true)
     setMessage('')
 
