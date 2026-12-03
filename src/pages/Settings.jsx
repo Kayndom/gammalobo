@@ -38,6 +38,11 @@ const [restoreResult, setRestoreResult] = useState(null)
   }
 
   async function handleSave() {
+    const expiryDays = Number(settings.rollover_consent_expiry_days ?? 7)
+    if (!Number.isInteger(expiryDays) || expiryDays < 1 || expiryDays > 30) {
+      setMessage('Consent link expiry must be a whole number between 1 and 30 days')
+      return
+    }
     setSaving(true)
     setMessage('')
 
@@ -52,6 +57,7 @@ const [restoreResult, setRestoreResult] = useState(null)
         penalty_interest_rate: settings.penalty_interest_rate,
         loan_duration_days: settings.loan_duration_days,
         monthly_earnings_rate: settings.monthly_earnings_rate,
+        rollover_consent_expiry_days: Number(settings.rollover_consent_expiry_days || 7),
       })
       .eq('id', settings.id)
 
@@ -580,6 +586,21 @@ async function syncAllToSheets() {
                   onChange={(e) => handleChange('penalty_interest_rate', e.target.value)}
                   className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-500"
                 />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  Borrower Rollover Consent Link Expiry (days)
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  max="30"
+                  step="1"
+                  value={settings.rollover_consent_expiry_days ?? 7}
+                  onChange={(e) => handleChange('rollover_consent_expiry_days', e.target.value)}
+                  className="w-full border border-gray-300 rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-500"
+                />
+                <p className="text-xs text-gray-400 mt-1">Default 7 days. Choose between 1 and 30 days. Each new rollover consent link keeps the expiry set when it was created; changing this setting will not affect existing links.</p>
               </div>
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">

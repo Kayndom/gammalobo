@@ -12,6 +12,7 @@ import Investors from './pages/Investors'
 import AuditTrail from './pages/AuditTrail'
 import LoaneeForm from './pages/LoaneeForm'
 import GuarantorForm from './pages/GuarantorForm'
+import RolloverConsent from './pages/RolloverConsent'
 
 function App() {
   const [session, setSession] = useState(null)
@@ -72,6 +73,7 @@ function App() {
         <Route path="/apply/:token" element={<LoaneeForm />} />
         <Route path="/guarantor/:token" element={<GuarantorForm />} />
         <Route path="/consent/:token" element={<GuarantorForm />} />
+        <Route path="/rollover-consent/:token" element={<RolloverConsent />} />
         <Route path="/" element={session ? <Navigate to="/dashboard" /> : <Login />} />
         <Route path="/dashboard" element={session ? <Dashboard /> : <Navigate to="/" />} />
         <Route path="/applications" element={session ? <Applications /> : <Navigate to="/" />} />

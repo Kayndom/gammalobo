@@ -130,6 +130,11 @@ export default function Applications() {
   const [customDuration, setCustomDuration] = useState('')
   const [loanStructure, setLoanStructure] = useState('single')
   const [multiTermMonths, setMultiTermMonths] = useState('3')
+  const [penaltyMethod, setPenaltyMethod] = useState('none')
+  const [penaltyRate, setPenaltyRate] = useState('')
+  const [penaltyFixedFee, setPenaltyFixedFee] = useState('')
+  const [penaltyGraceDays, setPenaltyGraceDays] = useState('0')
+  const [penaltyCap, setPenaltyCap] = useState('')
   const [viewApp, setViewApp] = useState(null)
 
   useEffect(() => { fetchApplications() }, [])
@@ -157,6 +162,14 @@ export default function Applications() {
     if (!appSettings) { alert('Loan settings are still loading. Please try again in a moment.'); return }
     if (loanStructure === 'multi_term' && (!Number.isInteger(Number(multiTermMonths)) || Number(multiTermMonths) < 1 || Number(multiTermMonths) > 12)) { alert('Choose a multi-term duration between 1 and 12 months.'); return }
     if (customRate && (!Number.isFinite(Number(customRate)) || Number(customRate) < 0)) { alert('Enter a valid interest rate.'); return }
+    if (loanStructure === 'multi_term' && (
+      !Number.isFinite(Number(penaltyRate || 0)) || Number(penaltyRate || 0) < 0 ||
+      !Number.isFinite(Number(penaltyFixedFee || 0)) || Number(penaltyFixedFee || 0) < 0 ||
+      !Number.isInteger(Number(penaltyGraceDays)) || Number(penaltyGraceDays) < 0 || Number(penaltyGraceDays) > 365 ||
+      (['daily_percentage','one_time_percentage','end_of_instalment_percentage'].includes(penaltyMethod) && Number(penaltyRate) <= 0) ||
+      (['fixed_daily_fee','one_time_fixed_fee'].includes(penaltyMethod) && Number(penaltyFixedFee) <= 0) ||
+      (penaltyCap && (!Number.isFinite(Number(penaltyCap)) || Number(penaltyCap) < 0))
+    )) { alert('Enter a valid positive penalty rate or fee, grace period and optional cap.'); return }
     setGenerating(true)
     try {
       const { data: applicant, error: applicantError } = await supabase
@@ -172,6 +185,11 @@ export default function Applications() {
         custom_duration_days: loanStructure === 'single' ? (customDuration ? parseInt(customDuration) : Number(appSettings?.loan_duration_days || 30)) : null,
         loan_structure: loanStructure,
         multi_term_months: loanStructure === 'multi_term' ? parseInt(multiTermMonths, 10) : null,
+        penalty_method: loanStructure === 'multi_term' ? penaltyMethod : 'none',
+        penalty_rate: loanStructure === 'multi_term' ? Number(penaltyRate || 0) : 0,
+        penalty_fixed_fee: loanStructure === 'multi_term' ? Number(penaltyFixedFee || 0) : 0,
+        penalty_grace_days: loanStructure === 'multi_term' ? Number(penaltyGraceDays || 0) : 0,
+        penalty_cap_per_instalment: loanStructure === 'multi_term' && penaltyCap !== '' ? Number(penaltyCap) : null,
       })
       if (appError) throw appError
       const link = `${window.location.origin}/apply/${loaneeToken}`
@@ -292,6 +310,31 @@ export default function Applications() {
                 </button>
               </div>
             </div>
+            {loanStructure === 'multi_term' && (
+              <div className="rounded-xl border border-slate-200 p-4 space-y-3">
+                <div><p className="text-sm font-semibold text-slate-800">Late instalment penalty</p><p className="text-xs text-slate-500 mt-1">Choose the penalty policy to attach to this loan. The policy is saved with the loan and will not change when defaults are edited later.</p></div>
+                <div><label className="block text-xs font-medium text-gray-600 mb-1">Penalty method</label>
+                  <select value={penaltyMethod} onChange={e => setPenaltyMethod(e.target.value)} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white">
+                    <option value="none">No penalty</option>
+                    <option value="daily_percentage">Daily percentage of unpaid instalment</option>
+                    <option value="fixed_daily_fee">Fixed daily fee per overdue instalment</option>
+                    <option value="one_time_percentage">One-time percentage after grace period</option>
+                    <option value="one_time_fixed_fee">One-time fixed fee after grace period</option>
+                    <option value="end_of_instalment_percentage">Percentage at next instalment assessment</option>
+                  </select>
+                </div>
+                {penaltyMethod !== 'none' && (
+                  <div className="grid grid-cols-2 gap-3">
+                    {['daily_percentage','one_time_percentage','end_of_instalment_percentage'].includes(penaltyMethod)
+                      ? <div><label className="block text-xs text-gray-600 mb-1">Rate (%)</label><input type="number" min="0" step="0.01" value={penaltyRate} onChange={e => setPenaltyRate(e.target.value)} placeholder="e.g. 1" className="w-full border rounded-lg px-3 py-2 text-sm" /></div>
+                      : <div><label className="block text-xs text-gray-600 mb-1">Fee (₦)</label><input type="number" min="0" step="0.01" value={penaltyFixedFee} onChange={e => setPenaltyFixedFee(e.target.value)} placeholder="e.g. 500" className="w-full border rounded-lg px-3 py-2 text-sm" /></div>}
+                    <div><label className="block text-xs text-gray-600 mb-1">Grace period (days)</label><input type="number" min="0" max="365" step="1" value={penaltyGraceDays} onChange={e => setPenaltyGraceDays(e.target.value)} className="w-full border rounded-lg px-3 py-2 text-sm" /></div>
+                    <div className="col-span-2"><label className="block text-xs text-gray-600 mb-1">Maximum penalty per instalment (₦, optional)</label><input type="number" min="0" step="0.01" value={penaltyCap} onChange={e => setPenaltyCap(e.target.value)} placeholder="No cap" className="w-full border rounded-lg px-3 py-2 text-sm" /></div>
+                  </div>
+                )}
+                <p className="text-[11px] text-slate-500">Daily percentage uses the unpaid balance after recorded payments. Penalties are tracked separately from scheduled principal and interest.</p>
+              </div>
+            )}
             {loanStructure === 'multi_term' ? (
               <div className="grid grid-cols-2 gap-3">
                 <div><label className="block text-xs font-medium text-gray-500 mb-1">Duration</label>

@@ -39,13 +39,13 @@ export default function Finance() {
     setLoading(true)
     setError('')
     const results = await Promise.all([
-      supabase.from('loans').select('id,principal,total_owed,amount_paid,outstanding_balance,rollover_count,status,loan_type,term_months,monthly_interest_rate,applicants(full_name)'),
+      supabase.from('loans').select('id,principal,interest_amount,total_owed,amount_paid,outstanding_balance,rollover_count,status,loan_type,term_months,monthly_interest_rate,applicants(full_name)'),
       supabase.from('capital_injections').select('id,amount,note,injected_at'),
       supabase.from('profit_withdrawals').select('id,amount,withdrawal_type,withdrawn_at,note'),
       supabase.from('investments').select('id,investor_id,principal,status,funded_at,investors(full_name)'),
       supabase.from('investor_payments').select('id,investment_id,amount,payment_type,payment_date,investments(investors(full_name))'),
       supabase.from('investor_accruals').select('investment_id,amount'),
-      supabase.from('instalments').select('id,loan_id,rollover_number,amount_paid,allocated_principal,allocated_interest,payment_date,loans(loan_type,term_months,monthly_interest_rate,applicants(full_name))'),
+      supabase.from('instalments').select('id,loan_id,rollover_number,payment_category,amount_paid,allocated_principal,allocated_interest,payment_date,loans(loan_type,term_months,monthly_interest_rate,applicants(full_name))'),
       supabase.from('loan_logs').select('id,loan_id,amount,created_at,description,loans(loan_type,term_months,monthly_interest_rate,applicants(full_name))').eq('activity_type', 'disbursement'),
       supabase.from('rollovers').select('loan_id,rollover_number,new_principal,new_interest_amount,rolled_over_at'),
       supabase.from('loan_logs').select('id,loan_id,activity_type,amount,created_at').in('activity_type', ['payment', 'rollover'])
@@ -106,7 +106,7 @@ export default function Finance() {
   // payment dates, which may be shared with or backdated across a rollover.
   const legacyCycleMap = useMemo(() => {
     const result = new Map()
-    instalments.filter(row => Number(row.rollover_number || 0) === 0).forEach(row => {
+    instalments.filter(row => row.payment_category !== 'penalty' && Number(row.rollover_number || 0) === 0).forEach(row => {
       const matchingPaymentLogs = loanActivityLogs.filter(log =>
         log.loan_id === row.loan_id &&
         log.activity_type === 'payment' &&
@@ -133,7 +133,7 @@ export default function Finance() {
   const repaymentAllocations = useMemo(() => {
     const result = new Map()
     const groups = new Map()
-    instalments.forEach(row => {
+    instalments.filter(row => row.payment_category !== 'penalty').forEach(row => {
       const key = `${row.loan_id}:${effectiveRolloverNumber(row)}`
       if (!groups.has(key)) groups.set(key, [])
       groups.get(key).push(row)
@@ -228,6 +228,7 @@ export default function Finance() {
     const ownerCapital = sum(injections)
     const investorFundingReceived = sum(investments.filter(item => item.funded_at && item.status !== 'cancelled'), 'principal')
     const borrowerCashReceived = sum(instalments, 'amount_paid')
+    const penaltyIncomeReceived = sum(instalments.filter(row => row.payment_category === 'penalty'), 'amount_paid')
     const loanCashDisbursed = sum(disbursements)
     const operatingExpenses = sum(withdrawals.filter(item => item.withdrawal_type === 'expense'))
     const ownerWithdrawals = sum(withdrawals.filter(item => ['earnings', 'bonus'].includes(item.withdrawal_type)))
@@ -260,7 +261,7 @@ export default function Finance() {
       operatingExpenses, ownerWithdrawals, profitMovedToCapital,
       investorPrincipalReturned, investorInterestPaid, investorPrincipalOutstanding,
       investorInterestAccrued, investorInterestOutstanding,
-      realisedLoanInterest, currentPrincipalOutstanding, currentCycleInterestOutstanding,
+      realisedLoanInterest, penaltyIncomeReceived, currentPrincipalOutstanding, currentCycleInterestOutstanding,
       cashBasisNetInterest, cashBasisOperatingProfit,
       cashMovementEstimate, borrowerReceivables: sum(activeLoans, 'outstanding_balance'),
       activeLoanCount: activeLoans.length, cashOutflows
@@ -282,7 +283,8 @@ export default function Finance() {
   const monthlyInvestorFunding = sumForReport(investments.filter(row => row.funded_at && row.status !== 'cancelled' && inMonth(row.funded_at)), 'principal')
   const monthlyDisbursed = sumForReport(disbursements.filter(row => inMonth(row.created_at)))
   const monthlyRepayments = sumForReport(instalments.filter(row => inMonth(row.payment_date)), 'amount_paid')
-  const monthlyLoanInterest = instalments.filter(row => inMonth(row.payment_date)).reduce((total, row) => total + Number(lifecycleAllocations.get(row.id)?.interest || 0), 0)
+  const monthlyLoanInterest = instalments.filter(row => row.payment_category !== 'penalty' && inMonth(row.payment_date)).reduce((total, row) => total + Number(lifecycleAllocations.get(row.id)?.interest || 0), 0)
+  const monthlyPenaltyPayments = sumForReport(instalments.filter(row => row.payment_category === 'penalty' && inMonth(row.payment_date)), 'amount_paid')
   const monthlyInvestorInterestPaid = sumForReport(investorPayments.filter(row => row.payment_type === 'interest' && inMonth(row.payment_date)))
   const monthlyExpenses = sumForReport(withdrawals.filter(row => row.withdrawal_type === 'expense' && inMonth(row.withdrawn_at)))
   const monthlyOwnerWithdrawals = sumForReport(withdrawals.filter(row => ['earnings', 'bonus'].includes(row.withdrawal_type) && inMonth(row.withdrawn_at)))
@@ -342,7 +344,7 @@ export default function Finance() {
     instalments.forEach(row => {
       const allocation = repaymentAllocations.get(row.id) || { principal: 0, interest: 0 }
       const allocated = Number(allocation.principal || 0) + Number(allocation.interest || 0)
-      if (Math.abs(Number(row.amount_paid || 0) - allocated) > tolerance) {
+      if (row.payment_category !== 'penalty' && Math.abs(Number(row.amount_paid || 0) - allocated) > tolerance) {
         issues.push({ id: 'allocation-' + row.id, area: 'Repayment allocation', person: row.loans?.applicants?.full_name || 'Borrower', detail: 'Principal plus interest allocation does not equal the repayment amount.', expected: Number(row.amount_paid || 0), recorded: allocated })
       }
     })
@@ -374,7 +376,9 @@ export default function Finance() {
     ['Investor principal outstanding', money(stats.investorPrincipalOutstanding), 'Investor funding less principal returned'],
     ['Investor interest accrued but unpaid', money(stats.investorInterestOutstanding), 'Accrued investor returns less interest already paid'],
     ['Investor interest paid', money(stats.investorInterestPaid), 'Recorded interest payouts'],
+    ['Penalty payments received', money(stats.penaltyIncomeReceived), 'Penalty receipts kept separate from loan principal and interest'],
     ['Operating expenses', money(stats.operatingExpenses), 'Business expenses recorded'],
+    ['Monthly penalty receipts', money(monthlyPenaltyPayments), 'Penalty income received during the selected month'],
     ['Owner withdrawals', money(stats.ownerWithdrawals), 'Earnings and bonus withdrawals'],
     ['Recorded net cash movement', money(stats.cashMovementEstimate), 'Estimated from saved cash transactions; not a verified bank balance']
   ]

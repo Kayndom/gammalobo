@@ -37,6 +37,11 @@ function LoanLedger({ loanId, loan, onPrint }) {
 
   const activityStyles = {
     disbursement: { color: '#1e3a5f', bg: '#eff6ff', label: '🏦 Loan Disbursed' },
+    penalty_payment: { color: '#0f766e', bg: '#f0fdfa', label: 'Penalty Payment' },
+    penalty_waiver: { color: '#64748b', bg: '#f1f5f9', label: 'Penalty Waiver' },
+    penalty_outstanding: { color: '#c2410c', bg: '#fff7ed', label: 'Penalty Outstanding' },
+    rollover_transfer: { color: '#7c3aed', bg: '#f5f3ff', label: 'Rollover Transfer' },
+    rollover_origin: { color: '#7c3aed', bg: '#f5f3ff', label: 'Rollover Origin' },
     payment: { color: '#16a34a', bg: '#f0fdf4', label: '💳 Payment Received' },
     settled: { color: '#16a34a', bg: '#f0fdf4', label: '✅ Loan Settled' },
     overdue: { color: '#dc2626', bg: '#fef2f2', label: '⚠️ Loan Overdue' },
@@ -89,6 +94,8 @@ export default function Loans() {
   const [loading, setLoading] = useState(true)
   const [selectedLoan, setSelectedLoan] = useState(null)
   const [instalment, setInstalment] = useState({ amount: '', date: '', note: '' })
+  const [penaltyPayment, setPenaltyPayment] = useState({ amount: '', date: '', note: '' })
+  const [recordingPenaltyPayment, setRecordingPenaltyPayment] = useState(false)
   const [adding, setAdding] = useState(false)
   const [message, setMessage] = useState('')
   const [approvedApps, setApprovedApps] = useState([])
@@ -97,6 +104,10 @@ export default function Loans() {
   const [showRolloverForm, setShowRolloverForm] = useState(false)
   const [rolloverForm, setRolloverForm] = useState({ startDate: '', rate: '', duration: '' })
   const [rollingOver, setRollingOver] = useState(false)
+  const [multiRolloverForm, setMultiRolloverForm] = useState({ structure: 'multi_term', months: '3', rate: '18' })
+  const [creatingProposal, setCreatingProposal] = useState(false)
+  const [consentLink, setConsentLink] = useState('')
+  const [rolloverRequests, setRolloverRequests] = useState([])
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState('all')
   const repaymentLock = useRef(false)
@@ -114,13 +125,32 @@ export default function Loans() {
     if (data) {
       const multiIds = data.filter(l => l.loan_type === 'multi_term').map(l => l.id)
       let schedules = []
+      let penaltyEntries = []
       if (multiIds.length) {
-        const { data: rows, error: scheduleError } = await supabase
-          .from('loan_term_instalments').select('*').in('loan_id', multiIds).order('instalment_number')
+        // Accrual is idempotent and runs when the admin opens Loans; the ledger
+        // remains separate from scheduled principal and interest.
+        for (const loanId of multiIds) {
+          const { error: accrualError } = await supabase.rpc('accrue_multi_term_penalties', { p_loan_id: loanId })
+          if (accrualError) console.error('Penalty accrual could not be refreshed:', accrualError)
+        }
+        const [{ data: rows, error: scheduleError }, { data: penalties, error: penaltyError }] = await Promise.all([
+          supabase.from('loan_term_instalments').select('*').in('loan_id', multiIds).order('instalment_number'),
+          supabase.from('loan_penalty_entries').select('*').in('loan_id', multiIds).order('effective_date'),
+        ])
         if (scheduleError) console.error('Could not load multi-term schedules:', scheduleError)
+        if (penaltyError) console.error('Could not load penalty entries:', penaltyError)
         schedules = rows || []
+        penaltyEntries = penalties || []
       }
-      setLoans(data.map(l => ({ ...l, term_instalments: schedules.filter(s => s.loan_id === l.id) })))
+      setLoans(data.map(l => ({
+        ...l,
+        term_instalments: schedules.filter(s => s.loan_id === l.id).map(term => ({
+          ...term,
+          penalty_total: penaltyEntries.filter(entry => entry.term_instalment_id === term.id).reduce((sum, entry) => sum + Number(entry.amount || 0), 0),
+        })),
+        penalty_entries: penaltyEntries.filter(entry => entry.loan_id === l.id),
+        penalty_total: penaltyEntries.filter(entry => entry.loan_id === l.id).reduce((sum, entry) => sum + Number(entry.amount || 0), 0),
+      })))
     }
     setLoading(false)
   }
@@ -138,6 +168,30 @@ export default function Loans() {
     }
     fetchApproved()
   }, [loans])
+
+  useEffect(() => {
+    let active = true
+    async function loadMultiTermRequests() {
+      if (!selectedLoan || selectedLoan.loan_type !== 'multi_term') {
+        setRolloverRequests([])
+        return
+      }
+      const { data, error } = await supabase
+        .from('multi_term_rollover_requests')
+        .select('id,loan_id,request_number,status,unpaid_principal,unpaid_earned_interest,accrued_penalties,proposed_principal,proposed_structure,proposed_term_months,proposed_interest_rate,consented_at,created_at,completed_loan_id')
+        .eq('loan_id', selectedLoan.id)
+        .order('request_number', { ascending: false })
+      if (!active) return
+      if (error) {
+        console.error('Could not load rollover proposals:', error)
+        setRolloverRequests([])
+      } else {
+        setRolloverRequests(data || [])
+      }
+    }
+    loadMultiTermRequests()
+    return () => { active = false }
+  }, [selectedLoan?.id, selectedLoan?.loan_type])
 
   async function fetchRollovers(loanId) {
     const { data } = await supabase
@@ -280,6 +334,117 @@ export default function Loans() {
       instalments: [...(prev.instalments || []), payment],
     }))
     fetchLoans()
+  }
+
+  async function recordPenaltyPayment() {
+    if (!selectedLoan || selectedLoan.loan_type !== 'multi_term' || recordingPenaltyPayment) return
+    const amount = Number(String(penaltyPayment.amount).replace(/,/g, ''))
+    if (!Number.isFinite(amount) || amount <= 0 || !penaltyPayment.date) {
+      setMessage('Enter a valid penalty payment amount and date.')
+      return
+    }
+    setRecordingPenaltyPayment(true)
+    setMessage('')
+    const { data, error } = await supabase.rpc('record_multi_term_penalty_payment', {
+      p_loan_id: selectedLoan.id,
+      p_amount: amount,
+      p_payment_date: penaltyPayment.date,
+      p_note: penaltyPayment.note || null,
+    })
+    setRecordingPenaltyPayment(false)
+    if (error) {
+      setMessage(`Penalty payment was not recorded: ${error.message}`)
+      return
+    }
+    setPenaltyPayment({ amount: '', date: '', note: '' })
+    setMessage(`Penalty payment recorded. Remaining penalties: ₦${Number(data.outstanding_penalties || 0).toLocaleString()}`)
+    await fetchLoans()
+  }
+
+  async function waiveTermPenalty(term) {
+    const entry = (selectedLoan?.penalty_entries || []).find(item =>
+      item.term_instalment_id === term.id && ['accrual','adjustment'].includes(item.entry_type)
+    )
+    if (!entry || Number(term.penalty_total || 0) <= 0) {
+      setMessage('No outstanding penalty entry was found for this instalment.')
+      return
+    }
+    const reason = window.prompt('Enter the reason for waiving this instalment penalty:')
+    if (!reason || !reason.trim()) return
+    const amount = Number(term.penalty_total || 0)
+    if (!window.confirm(`Waive ₦${amount.toLocaleString()} penalty for instalment ${term.instalment_number}?`)) return
+    const { error } = await supabase.rpc('waive_multi_term_penalty', {
+      p_entry_id: entry.id,
+      p_amount: amount,
+      p_reason: reason.trim(),
+    })
+    if (error) {
+      setMessage(`Penalty waiver failed: ${error.message}`)
+      return
+    }
+    setMessage('Penalty waiver recorded with an audit reason.')
+    await fetchLoans()
+  }
+
+  async function createMultiTermRolloverProposal(loan, form) {
+    const months = Number(form.months)
+    const rate = Number(form.rate)
+    if (!['single_term', 'multi_term'].includes(form.structure) ||
+        (form.structure === 'multi_term' && (!Number.isInteger(months) || months < 1 || months > 12)) ||
+        !Number.isFinite(rate) || rate < 0) {
+      setMessage('Enter valid rollover structure, duration and interest rate.')
+      return
+    }
+    if (creatingProposal) return
+    setCreatingProposal(true)
+    setMessage('')
+    setConsentLink('')
+    try {
+      const token = crypto.randomUUID()
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))
+      const tokenHash = [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('')
+      const { data, error } = await supabase.rpc('create_multi_term_rollover_request', {
+        p_loan_id: loan.id,
+        p_consent_token_hash: tokenHash,
+        p_structure: form.structure,
+        p_term_months: form.structure === 'multi_term' ? months : null,
+        p_interest_rate: rate,
+      })
+      if (error) throw error
+      const link = `${window.location.origin}/rollover-consent/${token}`
+      setConsentLink(link)
+      setRolloverRequests(prev => [{ ...data, consent_url: link }, ...prev])
+      setMessage('Proposal created. Send the consent link to the borrower. The original loan remains unchanged until the borrower accepts and you approve.')
+    } catch (error) {
+      setMessage(`Could not create rollover proposal: ${error.message}`)
+    } finally {
+      setCreatingProposal(false)
+    }
+  }
+
+  async function finalizeMultiTermRollover(requestId) {
+    if (!window.confirm('Confirm that you have reviewed the borrower’s acceptance and the liability reconciliation. This creates a linked loan without disbursing cash.')) return
+    setRollingOver(true)
+    setMessage('')
+    const { data, error } = await supabase.rpc('finalize_multi_term_rollover_request', { p_request_id: requestId })
+    setRollingOver(false)
+    if (error) {
+      setMessage(`Final approval failed: ${error.message}`)
+      return
+    }
+    setMessage(`Rollover completed. New loan: ${data.new_loan_id}. No cash was disbursed.`)
+    setRolloverRequests(prev => prev.map(item => item.id === requestId ? { ...item, status: 'completed', completed_loan_id: data.new_loan_id } : item))
+    await fetchLoans()
+  }
+
+  async function copyConsentLink() {
+    if (!consentLink) return
+    try {
+      await navigator.clipboard.writeText(consentLink)
+      setMessage('Borrower consent link copied.')
+    } catch {
+      setMessage('Copy failed. Select and copy the consent link manually.')
+    }
   }
 
   async function handleRollover(loan, form) {
@@ -918,12 +1083,19 @@ export default function Loans() {
                 </div>
               )}
 
+              {selectedLoan.loan_type === 'multi_term' && (
+                <div className="rounded-xl border border-orange-100 bg-orange-50/60 p-3">
+                  <p className="text-xs font-semibold text-orange-800">Total accrued instalment penalties</p>
+                  <p className="text-lg font-black text-orange-900">₦{Number(selectedLoan.penalty_total || 0).toLocaleString()}</p>
+                  <p className="text-[11px] text-orange-700 mt-1">Tracked separately from scheduled principal and interest. Penalties are included in the maturity reconciliation, not silently added to regular repayment balance.</p>
+                </div>
+              )}
               {selectedLoan.loan_type === 'multi_term' && selectedLoan.term_instalments?.length > 0 && (
                 <div className="border-t pt-4">
                   <h3 className="text-sm font-bold text-gray-700 mb-3">Monthly Repayment Schedule</h3>
                   <div className="space-y-2">{selectedLoan.term_instalments.map(term => (
                     <div key={term.id} className="rounded-xl border p-3 flex justify-between gap-3 items-center">
-                      <div><p className="text-xs font-bold text-slate-700">Month {term.instalment_number} · Due {new Date(`${term.due_date}T00:00:00`).toLocaleDateString('en-NG', { day: 'numeric', month: 'short', year: 'numeric' })}</p><p className="text-xs text-slate-500 mt-1">Principal ₦{Number(term.principal_due).toLocaleString()} · Interest ₦{Number(term.interest_due).toLocaleString()}</p><p className="text-xs text-slate-500">Paid ₦{Number(term.amount_paid).toLocaleString()} · Balance ₦{Number(term.outstanding_amount).toLocaleString()}</p></div>
+                      <div><p className="text-xs font-bold text-slate-700">Month {term.instalment_number} · Due {new Date(`${term.due_date}T00:00:00`).toLocaleDateString('en-NG', { day: 'numeric', month: 'short', year: 'numeric' })}</p><p className="text-xs text-slate-500 mt-1">Principal ₦{Number(term.principal_due).toLocaleString()} · Interest ₦{Number(term.interest_due).toLocaleString()}</p><p className="text-xs text-slate-500">Paid ₦{Number(term.amount_paid).toLocaleString()} · Balance ₦{Number(term.outstanding_amount).toLocaleString()}</p><p className="text-xs text-orange-700">Penalty accrued: ₦{Number(term.penalty_total || 0).toLocaleString()}</p>{Number(term.penalty_total || 0)>0 && <button onClick={()=>waiveTermPenalty(term)} className="mt-1 text-xs font-semibold text-slate-600 underline">Waive penalty (with reason)</button>}</div>
                       <span className={`text-xs font-semibold px-2 py-1 rounded-lg ${term.status === 'paid' ? 'bg-green-100 text-green-700' : term.status === 'overdue' ? 'bg-red-100 text-red-700' : term.status === 'partially_paid' ? 'bg-blue-100 text-blue-700' : 'bg-slate-100 text-slate-600'}`}>{term.status.replace('_', ' ').toUpperCase()}</span>
                     </div>
                   ))}</div>
@@ -1007,7 +1179,78 @@ export default function Loans() {
                 </div>
               )}
 
-              {(selectedLoan.status === 'active' || selectedLoan.status === 'overdue') && selectedLoan.outstanding_balance > 0 && (
+              {selectedLoan.loan_type === 'multi_term' &&
+                (selectedLoan.status === 'active' || selectedLoan.status === 'overdue') &&
+                Number(selectedLoan.penalty_total || 0) > 0 && (
+                <div className="border-t pt-4 space-y-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-800">Record penalty payment</h3>
+                    <p className="text-xs text-slate-500 mt-1">This records payment against accrued penalties only. It does not reduce the scheduled principal or interest balance.</p>
+                    <p className="text-sm font-bold text-orange-700 mt-1">Accrued penalties: ₦{Number(selectedLoan.penalty_total || 0).toLocaleString()}</p>
+                  </div>
+                  <input type="text" placeholder="Penalty amount (₦)" value={penaltyPayment.amount} onChange={e=>setPenaltyPayment({...penaltyPayment,amount:e.target.value.replace(/[^0-9.]/g,'')})} className="w-full border rounded-xl px-4 py-2 text-sm"/>
+                  <input type="date" value={penaltyPayment.date} onChange={e=>setPenaltyPayment({...penaltyPayment,date:e.target.value})} className="w-full border rounded-xl px-4 py-2 text-sm"/>
+                  <input type="text" placeholder="Note (optional)" value={penaltyPayment.note} onChange={e=>setPenaltyPayment({...penaltyPayment,note:e.target.value})} className="w-full border rounded-xl px-4 py-2 text-sm"/>
+                  <button onClick={recordPenaltyPayment} disabled={recordingPenaltyPayment} className="w-full rounded-xl bg-teal-700 text-white py-2 text-sm font-bold disabled:opacity-50">{recordingPenaltyPayment?'Recording…':'Record penalty payment'}</button>
+                </div>
+              )}
+
+              {selectedLoan.loan_type === 'multi_term' &&
+                (selectedLoan.status === 'active' || selectedLoan.status === 'overdue') &&
+                selectedLoan.due_date && new Date(selectedLoan.due_date).toISOString().slice(0,10) <= new Date().toISOString().slice(0,10) && (
+                <div className="border-t pt-4 space-y-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-800">Maturity rollover review</h3>
+                    <p className="text-xs text-slate-500 mt-1">Create a proposal from unpaid principal, earned interest and accrued penalties. No rollover or cash disbursement occurs until the borrower consents and you approve.</p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 p-3 space-y-2">
+                    <p className="text-xs text-slate-600">Unpaid principal: <strong>₦{(selectedLoan.term_instalments || []).reduce((sum,t)=>sum+Math.max(0,Number(t.principal_due)-Number(t.principal_paid)),0).toLocaleString()}</strong></p>
+                    <p className="text-xs text-slate-600">Unpaid earned interest: <strong>₦{(selectedLoan.term_instalments || []).reduce((sum,t)=>sum+Math.max(0,Number(t.interest_due)-Number(t.interest_paid)),0).toLocaleString()}</strong></p>
+                    <p className="text-xs text-slate-600">Accrued penalties: <strong>₦{Number(selectedLoan.penalty_total || 0).toLocaleString()}</strong></p>
+                    <p className="text-sm font-bold text-slate-900">Proposed new principal: ₦{(Math.max(0,(selectedLoan.term_instalments || []).reduce((sum,t)=>sum+Number(t.principal_due)-Number(t.principal_paid),0)) + Math.max(0,(selectedLoan.term_instalments || []).reduce((sum,t)=>sum+Number(t.interest_due)-Number(t.interest_paid),0)) + Number(selectedLoan.penalty_total || 0)).toLocaleString()}</p>
+                  </div>
+                  <label className="block text-xs font-semibold text-slate-600">New loan structure
+                    <select value={multiRolloverForm.structure} onChange={e=>setMultiRolloverForm({...multiRolloverForm,structure:e.target.value})} className="mt-1 w-full border rounded-lg p-2.5 text-sm">
+                      <option value="single_term">Single-term · 1 month</option>
+                      <option value="multi_term">Multi-term · monthly instalments</option>
+                    </select>
+                  </label>
+                  {multiRolloverForm.structure === 'multi_term' && <label className="block text-xs font-semibold text-slate-600">Duration (months)
+                    <select value={multiRolloverForm.months} onChange={e=>setMultiRolloverForm({...multiRolloverForm,months:e.target.value})} className="mt-1 w-full border rounded-lg p-2.5 text-sm">
+                      {Array.from({length:12},(_,i)=><option key={i+1} value={String(i+1)}>{i+1} {i===0?'month':'months'}</option>)}
+                    </select>
+                  </label>}
+                  <label className="block text-xs font-semibold text-slate-600">New monthly / term interest rate (%)
+                    <input type="number" min="0" step="0.01" value={multiRolloverForm.rate} onChange={e=>setMultiRolloverForm({...multiRolloverForm,rate:e.target.value})} className="mt-1 w-full border rounded-lg p-2.5 text-sm"/>
+                  </label>
+                  {(() => {
+                    const base = Math.max(0,(selectedLoan.term_instalments || []).reduce((sum,t)=>sum+Number(t.principal_due)-Number(t.principal_paid)+Number(t.interest_due)-Number(t.interest_paid),0)) + Number(selectedLoan.penalty_total || 0)
+                    const months = multiRolloverForm.structure === 'multi_term' ? Number(multiRolloverForm.months) : 1
+                    const interest = base * Number(multiRolloverForm.rate || 0) / 100 * months
+                    return <div className="rounded-lg bg-slate-50 p-3 text-xs space-y-1">
+                      <p>New principal: <strong>₦{base.toLocaleString()}</strong></p>
+                      <p>New interest: <strong>₦{interest.toLocaleString()}</strong></p>
+                      <p>Estimated total: <strong>₦{(base+interest).toLocaleString()}</strong></p>
+                    </div>
+                  })()}
+                  <button disabled={creatingProposal} onClick={()=>createMultiTermRolloverProposal(selectedLoan,multiRolloverForm)} className="w-full rounded-xl bg-slate-900 text-white py-3 text-sm font-bold disabled:opacity-50">{creatingProposal?'Creating proposal…':'Create borrower consent proposal'}</button>
+                  {consentLink && <div className="rounded-lg border border-slate-200 p-3 space-y-2">
+                    <p className="text-xs font-bold text-slate-700">Borrower consent link</p>
+                    <input readOnly value={consentLink} className="w-full text-xs border rounded p-2 bg-slate-50"/>
+                    <div className="flex gap-2"><button onClick={copyConsentLink} className="flex-1 border rounded-lg py-2 text-xs font-semibold">Copy link</button>
+                    {selectedLoan.applicants?.phone && <a className="flex-1 text-center rounded-lg py-2 text-xs font-bold text-white bg-green-600" target="_blank" rel="noreferrer" href={`https://wa.me/${String(selectedLoan.applicants.phone).replace(/^0/,'234').replace(/\D/g,'')}?text=${encodeURIComponent('Please review and respond to your REGNUM loan rollover proposal: '+consentLink)}`}>Send on WhatsApp</a>}</div>
+                  </div>}
+                  {rolloverRequests.filter(r=>r.loan_id===selectedLoan.id).map(request=><div key={request.id} className="rounded-lg border p-3 text-xs flex items-center justify-between gap-2">
+                    <div><strong>Proposal #{request.request_number}</strong><p className="text-slate-500 mt-1">{request.status.replaceAll('_',' ')}</p></div>
+                    {request.status==='borrower_accepted' && <button disabled={rollingOver} onClick={()=>finalizeMultiTermRollover(request.id)} className="bg-slate-900 text-white rounded-lg px-3 py-2 font-bold">{rollingOver?'Processing…':'Approve rollover'}</button>}
+                  </div>)}
+                  {message && <p className="text-xs text-slate-700">{message}</p>}
+                </div>
+              )}
+
+              {selectedLoan.loan_type !== 'multi_term' &&
+                (selectedLoan.status === 'active' || selectedLoan.status === 'overdue') &&
+                selectedLoan.outstanding_balance > 0 && (
                 <div className="border-t pt-4 space-y-3">
                   {!showRolloverForm ? (
                     <button onClick={() => {
@@ -1023,7 +1266,7 @@ export default function Loans() {
                     <div className="rounded-xl border border-orange-200 p-4 space-y-3" style={{ background: '#fffbf5' }}>
                       <h3 className="text-sm font-bold text-gray-800">Set rollover terms</h3>
                       <label className="block text-xs font-semibold text-gray-600">Rollover start date
-                        <input type="date" value={rolloverForm.startDate} onChange={e => setRolloverForm({ ...rolloverForm, startDate: e.target.value })} className="mt-1 w-full border border-slate-200 rounded-lg px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-slate-500" />
+                        <input type="date" value={rolloverForm.startDate} onChange={e => setRolloverForm({ ...rolloverForm, startDate: e.target.value })} className="mt-1 w-full border border-slate-200 rounded-lg px-3 py-2.5 text-sm" />
                       </label>
                       <label className="block text-xs font-semibold text-gray-600">New interest rate (%)
                         <input type="number" min="0" step="0.01" value={rolloverForm.rate} onChange={e => setRolloverForm({ ...rolloverForm, rate: e.target.value })} className="mt-1 w-full border rounded-lg p-2 text-sm" />
@@ -1031,34 +1274,14 @@ export default function Loans() {
                       <label className="block text-xs font-semibold text-gray-600">New duration (days)
                         <input type="number" min="1" step="1" value={rolloverForm.duration} onChange={e => setRolloverForm({ ...rolloverForm, duration: e.target.value })} className="mt-1 w-full border rounded-lg p-2 text-sm" />
                       </label>
-                      {(() => {
-                        const principal = Number(selectedLoan.outstanding_balance || 0)
-                        const rate = Number(rolloverForm.rate)
-                        const duration = Number(rolloverForm.duration)
-                        const start = rolloverForm.startDate ? new Date(`${rolloverForm.startDate}T12:00:00`) : null
-                        const due = start && Number.isInteger(duration) && duration > 0 ? new Date(start) : null
-                        if (due) due.setDate(due.getDate() + duration)
-                        const valid = !!start && !Number.isNaN(start.getTime()) && Number.isFinite(rate) && rate >= 0 && Number.isInteger(duration) && duration > 0
-                        return <div className="rounded-lg bg-white p-3 text-xs space-y-1">
-                          <p>New principal: <strong>₦{principal.toLocaleString()}</strong></p>
-                          <p>New interest: <strong>{valid ? `₦${(principal * rate / 100).toLocaleString()}` : '—'}</strong></p>
-                          <p>New total owed: <strong>{valid ? `₦${(principal * (1 + rate / 100)).toLocaleString()}` : '—'}</strong></p>
-                          <p>New due date: <strong>{valid && due ? due.toLocaleDateString('en-NG', { day: 'numeric', month: 'long', year: 'numeric' }) : '—'}</strong></p>
-                        </div>
-                      })()}
                       {message && <p className="text-xs text-red-600">{message}</p>}
                       <div className="flex gap-2">
                         <button onClick={() => { setShowRolloverForm(false); setMessage('') }} className="flex-1 border rounded-lg py-2 text-sm font-semibold">Cancel</button>
-                        <button disabled={rollingOver || !rolloverForm.startDate || !Number.isFinite(Number(rolloverForm.rate)) || Number(rolloverForm.rate) < 0 || !Number.isInteger(Number(rolloverForm.duration)) || Number(rolloverForm.duration) < 1} onClick={() => {
-                          if (window.confirm('Confirm this rollover using the terms shown above?')) handleRollover(selectedLoan, rolloverForm)
-                        }} className="flex-1 text-white rounded-lg py-2 text-sm font-bold disabled:opacity-50" style={{ background: '#c2410c' }}>
-                          {rollingOver ? 'Processing…' : 'Confirm rollover'}
-                        </button>
+                        <button disabled={rollingOver} onClick={() => { if (window.confirm('Confirm this rollover?')) handleRollover(selectedLoan, rolloverForm) }} className="flex-1 text-white rounded-lg py-2 text-sm font-bold disabled:opacity-50" style={{ background: '#c2410c' }}>{rollingOver?'Processing…':'Confirm rollover'}</button>
                       </div>
                     </div>
                   )}
                   {selectedLoan.guarantors?.phone && <a href={getWhatsAppRolloverLink(selectedLoan, appSettings)} target="_blank" rel="noopener noreferrer" className="w-full flex items-center justify-center gap-2 py-2 rounded-xl text-sm font-bold" style={{ background: '#25d366', color: 'white' }}>📱 Notify Guarantor on WhatsApp</a>}
-                  <p className="text-xs text-gray-400 text-center">Notify guarantor before or after rolling over</p>
                 </div>
               )}
 
