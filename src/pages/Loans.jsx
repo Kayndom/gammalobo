@@ -611,7 +611,10 @@ export default function Loans() {
       .from('applications')
       .select('custom_interest_rate, custom_duration_days, loan_structure, multi_term_months, penalty_method, penalty_rate, penalty_fixed_fee, penalty_grace_days, penalty_cap_per_instalment')
       .eq('id', loan.application_id)
-      .single()
+      .maybeSingle()
+    const { data: termSchedule } = loan.loan_type === 'multi_term'
+      ? await supabase.from('loan_term_instalments').select('*').eq('loan_id', loan.id).order('instalment_number')
+      : { data: [] }
 
     const displayRate = loan.interest_rate
     const displayDuration = appData?.custom_duration_days || settings.loan_duration_days
