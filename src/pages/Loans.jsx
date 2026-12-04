@@ -606,13 +606,25 @@ export default function Loans() {
     const { data: settings } = await supabase.from('settings').select('*').single()
     const { data: appData } = await supabase
       .from('applications')
-      .select('custom_interest_rate, custom_duration_days, loan_structure, multi_term_months')
+      .select('custom_interest_rate, custom_duration_days, loan_structure, multi_term_months, penalty_method, penalty_rate, penalty_fixed_fee, penalty_grace_days, penalty_cap_per_instalment')
       .eq('id', loan.application_id)
       .single()
 
     const displayRate = loan.interest_rate
     const displayDuration = appData?.custom_duration_days || settings.loan_duration_days
-    const penaltyRate = settings.penalty_interest_rate
+    const penaltyMethod = appData?.penalty_method || 'none'
+    const penaltyRate = Number(appData?.penalty_rate || 0)
+    const penaltyFee = Number(appData?.penalty_fixed_fee || 0)
+    const graceDays = Number(appData?.penalty_grace_days || 0)
+    const penaltyCap = appData?.penalty_cap_per_instalment
+    const money = value => `₦${Number(value || 0).toLocaleString('en-NG', { maximumFractionDigits: 2 })}`
+    const penaltyText = {
+      daily_percentage: `${penaltyRate}% per day on the unpaid amount of each overdue instalment`,
+      fixed_daily_fee: `${money(penaltyFee)} per day for each overdue instalment`,
+      one_time_percentage: `${penaltyRate}% of the unpaid instalment, charged once`,
+      one_time_fixed_fee: `${money(penaltyFee)} once for each overdue instalment`,
+      end_of_instalment_percentage: `${penaltyRate}% of the unpaid amount when the next instalment is assessed`,
+    }
     const isMultiTerm = loan.loan_type === 'multi_term' || appData?.loan_structure === 'multi_term'
     const termMonths = Number(loan.term_months || appData?.multi_term_months || 0)
     const monthlyRate = Number(loan.monthly_interest_rate ?? displayRate)
@@ -722,11 +734,15 @@ export default function Loans() {
 
         <div class="bottom-row">
           <div class="terms-box">
-            <div class="terms-title">⚠️ Penalty for Missed Payments</div>
+            <div class="terms-title">${isMultiTerm ? 'Multi-Term Repayment Terms' : 'Repayment Terms'}</div>
             <div class="terms-text">
-              If repayment is not made by due date, a new loan term is created at
-              <strong>${penaltyRate}% interest</strong> for <strong>${settings.loan_duration_days} days</strong>
-              while awaiting legal action. Collateral may be claimed.
+              ${isMultiTerm
+                ? `Repay in ${termMonths} monthly instalments. Each monthly instalment is approximately ${money(monthlyInstalment)}. Earlier unpaid instalments must be cleared before the next is treated as settled.`
+                : `Repay the agreed total by ${new Date(loan.due_date).toLocaleDateString('en-NG')}.`}
+              ${isMultiTerm && penaltyMethod !== 'none'
+                ? ` Late-payment penalty: ${penaltyText[penaltyMethod] || 'as agreed'}, after ${graceDays} grace day(s).${penaltyCap !== null && penaltyCap !== undefined && penaltyCap !== '' ? ` Maximum ${money(penaltyCap)} per instalment.` : ''}`
+                : ''}
+              ${isMultiTerm ? ' At rollover, unpaid principal, unpaid interest and accrued penalties form the proposed new principal. Rollover requires a separate proposal and borrower consent.' : ' Any rollover requires a separate agreement.'}
             </div>
           </div>
           <div class="consent-box">
