@@ -401,36 +401,28 @@ export default function LoaneeForm() {
                     const graceDays = Number(applicationData.penalty_grace_days || 0)
                     const cap = applicationData.penalty_cap_per_instalment
                     const money = value => `₦${Number(value || 0).toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-                    const penaltyDescription = {
-                      none: 'No late-payment penalty.',
-                      daily_percentage: `${penaltyRateValue}% per day on each instalment's unpaid balance.`,
-                      fixed_daily_fee: `${money(fixedFee)} per day for each overdue instalment.`,
-                      one_time_percentage: `${penaltyRateValue}% of the unpaid instalment balance, charged once.`,
-                      one_time_fixed_fee: `${money(fixedFee)} once for each overdue instalment.`,
-                      end_of_instalment_percentage: `${penaltyRateValue}% of the unpaid balance at the next instalment assessment.`
+                    const penaltyText = {
+                      daily_percentage: `${penaltyRateValue}% per day on the unpaid amount of each overdue instalment`,
+                      fixed_daily_fee: `${money(fixedFee)} per day for each overdue instalment`,
+                      one_time_percentage: `${penaltyRateValue}% of the unpaid instalment, charged once`,
+                      one_time_fixed_fee: `${money(fixedFee)} once for each overdue instalment`,
+                      end_of_instalment_percentage: `${penaltyRateValue}% of the unpaid amount when the next instalment is assessed`
                     }
                     return <>
-                      <p><strong>1. Loan and repayment</strong></p>
-                      <p>This is a {months}-month loan of <strong>{money(principal)}</strong>, repaid in {months} monthly instalments. Due dates will appear in your repayment schedule after approval and disbursement.</p>
-                      <p><strong>2. Interest and total repayment</strong></p>
-                      <p>Flat interest of <strong>{rate}% per month</strong> is calculated on the original principal, not the reducing balance. Each month: principal <strong>{money(monthlyPrincipal)}</strong> + interest <strong>{money(monthlyInterest)}</strong> = indicative instalment <strong>{money(monthlyPrincipal + monthlyInterest)}</strong>. Total interest: <strong>{money(totalInterest)}</strong>; total scheduled repayment: <strong>{money(totalRepayment)}</strong>.</p>
-                      <p><strong>3. Payments</strong></p>
-                      <p>You may pay in full or partially. Payments are applied to the earliest outstanding instalment first. Any unpaid amount remains due and may attract the penalty below.</p>
-                      <p><strong>4. Late-payment penalty</strong></p>
-                      <p><strong>Selected rule:</strong> {penaltyDescription[method] || 'See the loan agreement.'}</p>
-                      {method !== 'none' && <>
-                        <p>A grace period of <strong>{graceDays} day(s)</strong> applies after each due date. Penalties are assessed separately per instalment. For daily percentage penalties, recorded payments reduce the unpaid balance used in later calculations. One-time charges apply only once; next-instalment assessment charges apply only if the earlier instalment remains unpaid.</p>
-                        <p><strong>Maximum per instalment:</strong> {cap === null || cap === undefined || cap === '' ? 'No cap set.' : money(cap)}. Penalties are separate from principal and interest, do not earn interest, and remain payable unless REGNUM authorises and records a waiver.</p>
-                      </>}
-                      <p><strong>5. Maturity and rollover</strong></p>
-                      <p>Rollover is not automatic or guaranteed. At maturity, REGNUM may review unpaid principal, earned unpaid interest and penalties, then send a separate proposal stating the amount, new structure, duration and rate. You may accept or decline. A rollover is finalised only after your explicit consent; no new cash is disbursed. The new loan carries the agreed outstanding amount and remains linked to the original loan.</p>
-                      <p>If the amount changes after you consent (for example, after another payment is recorded), an updated proposal and fresh consent are required. Until finalisation, the original loan terms remain in force.</p>
+                      <p>This is a <strong>{months}-month loan of {money(principal)}</strong>, repaid in {months} monthly instalments.</p>
+                      <p>Interest is <strong>{rate}% per month</strong> on the original loan amount. Each instalment is <strong>{money(monthlyPrincipal + monthlyInterest)}</strong> (principal {money(monthlyPrincipal)} plus interest {money(monthlyInterest)}). Total interest: <strong>{money(totalInterest)}</strong>. Total repayment: <strong>{money(totalRepayment)}</strong>.</p>
+                      <p>Clear each earlier unpaid instalment before the next one. Part-payments reduce the balance of the earliest unpaid instalment.</p>
+                      {method !== 'none' && <p>Late-payment penalty: <strong>{penaltyText[method]}</strong> after <strong>{graceDays} grace day(s)</strong>. {cap !== null && cap !== undefined && cap !== '' ? <>Maximum penalty: <strong>{money(cap)}</strong> per instalment.</> : null}</p>}
+                      <p>For a rollover, unpaid principal, unpaid interest and any accrued penalty form the principal of the proposed new loan. A new loan is created only after a separate proposal and your consent.</p>
                     </>
-                  })() : <>
-                    <p><strong>Single-term loan:</strong> {displayRate}% interest for {displayDuration} days. Repayment is due at the end of the term.</p>
-                    <p>Missed-payment penalty: <strong>{penaltyRate}%</strong>, subject to the loan agreement. Any rollover must be separately proposed and accepted; it is never automatic.</p>
-                  </>}
-                  <p>Repayable to: <strong>{settings?.repayment_account_name}</strong> · {settings?.repayment_bank} · {settings?.repayment_account_no}</p>
+                  })() : (() => {
+                    const principal = Number(applicationData?.loan_amount_requested || 0)
+                    const rate = Number(applicationData?.custom_interest_rate ?? settings?.standard_interest_rate ?? 18)
+                    const days = Number(applicationData?.custom_duration_days ?? settings?.loan_duration_days ?? 30)
+                    const total = principal + principal * rate / 100
+                    const money = value => `₦${Number(value || 0).toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                    return <p>This is a <strong>{money(principal)}</strong> single-term loan for <strong>{days} days</strong>, at <strong>{rate}% interest</strong>. Total repayment: <strong>{money(total)}</strong>. Any rollover requires a separate proposal and your consent.</p>
+                  })()}
                   <p>By submitting this form you confirm that you have reviewed and agree to the loan terms shown above.</p>
                 </div>
               </div>
