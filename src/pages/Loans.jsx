@@ -108,12 +108,32 @@ export default function Loans() {
   const [creatingProposal, setCreatingProposal] = useState(false)
   const [consentLink, setConsentLink] = useState('')
   const [rolloverRequests, setRolloverRequests] = useState([])
+  const [rolloverDashboardRequests, setRolloverDashboardRequests] = useState([])
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState('all')
   const repaymentLock = useRef(false)
   const rolloverLock = useRef(false)
 
   useEffect(() => { fetchLoans() }, [])
+
+  useEffect(() => {
+    let active = true
+    async function loadRolloverDashboard() {
+      const { data, error } = await supabase
+        .from('multi_term_rollover_requests')
+        .select('id,loan_id,request_number,status,proposed_structure,proposed_term_months,proposed_interest_rate,proposed_principal,consent_expires_at,created_at,consented_at,completed_loan_id')
+        .order('created_at', { ascending: false })
+      if (!active) return
+      if (error) {
+        console.error('Could not load rollover dashboard:', error)
+        setRolloverDashboardRequests([])
+      } else {
+        setRolloverDashboardRequests(data || [])
+      }
+    }
+    loadRolloverDashboard()
+    return () => { active = false }
+  }, [loans.length])
 
   async function fetchLoans() {
     await supabase.rpc('check_overdue_loans')
@@ -913,6 +933,62 @@ export default function Loans() {
           <p className="text-sm font-semibold text-slate-800">Loan structure is selected during the application</p>
           <p className="text-xs text-slate-600 mt-1">Review the applicant's requested Single-Term or Multi-Term duration under Applications. Disbursement uses those saved terms.</p>
         </div>
+
+        {(() => {
+          const today = new Date()
+          today.setHours(0,0,0,0)
+          const horizon = new Date(today)
+          horizon.setDate(horizon.getDate() + 30)
+          const multiLoans = loans.filter(loan =>
+            loan.loan_type === 'multi_term' &&
+            ['active','overdue'].includes(loan.status) &&
+            loan.due_date
+          )
+          const getMaturityDate = loan => {
+            const date = new Date(loan.due_date)
+            date.setHours(0,0,0,0)
+            return date
+          }
+          const trackedLoans = multiLoans.filter(loan => getMaturityDate(loan) <= horizon)
+          const requestByLoan = new Map()
+          rolloverDashboardRequests.forEach(request => {
+            if (!requestByLoan.has(request.loan_id)) requestByLoan.set(request.loan_id, request)
+          })
+          const sections = [
+            { key: 'awaiting', title: 'Awaiting borrower consent', description: 'Proposals sent to borrowers and waiting for their response.', loans: trackedLoans.filter(loan => requestByLoan.get(loan.id)?.status === 'awaiting_borrower_consent') },
+            { key: 'accepted', title: 'Accepted · Awaiting your approval', description: 'Borrowers have accepted. Review the reconciliation before final approval.', loans: trackedLoans.filter(loan => requestByLoan.get(loan.id)?.status === 'borrower_accepted') },
+            { key: 'matured', title: 'Matured · Rollover review due', description: 'These loans have reached maturity and can be reviewed for a new proposal.', loans: trackedLoans.filter(loan => getMaturityDate(loan) <= today && !['awaiting_borrower_consent','borrower_accepted'].includes(requestByLoan.get(loan.id)?.status)) },
+            { key: 'upcoming', title: 'Approaching maturity · Next 30 days', description: 'Prepare to review these loans before their final due date.', loans: trackedLoans.filter(loan => getMaturityDate(loan) > today && !['awaiting_borrower_consent','borrower_accepted'].includes(requestByLoan.get(loan.id)?.status)) },
+          ]
+          const money = value => '₦' + Number(value || 0).toLocaleString('en-NG', { maximumFractionDigits: 2 })
+          const openLoan = loan => {
+            setSelectedLoan(loan)
+            setMessage('')
+            fetchRollovers(loan.id)
+          }
+          return <section className="mb-6 rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+            <div className="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between gap-3">
+              <div><h2 className="text-sm font-bold text-slate-800">Multi-Term Rollover Tracker</h2><p className="text-xs text-slate-500 mt-1">Track upcoming maturity, borrower consent and final approval. No rollover is automatic.</p></div>
+              <span className="rounded-full bg-slate-100 text-slate-700 px-2.5 py-1 text-xs font-bold">{trackedLoans.length}</span>
+            </div>
+            {trackedLoans.length === 0 ? <p className="p-4 text-xs text-slate-500">No active multi-term loans are due within the next 30 days or currently matured.</p> :
+              <div className="divide-y divide-slate-100">
+                {sections.map(section => section.loans.length > 0 && <div key={section.key} className="p-4 space-y-3">
+                  <div><h3 className="text-xs font-bold text-slate-700">{section.title} <span className="text-slate-400">({section.loans.length})</span></h3><p className="text-[11px] text-slate-500 mt-0.5">{section.description}</p></div>
+                  {section.loans.map(loan => {
+                    const request = requestByLoan.get(loan.id)
+                    const due = getMaturityDate(loan)
+                    const days = Math.ceil((due - today) / 86400000)
+                    return <button key={loan.id} type="button" onClick={() => openLoan(loan)} className="w-full text-left rounded-lg border border-slate-200 p-3 hover:bg-slate-50 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                      <span className="min-w-0"><strong className="block text-sm text-slate-800">{loan.applicants?.full_name || 'Borrower'}</strong><span className="block text-xs text-slate-500">{money(loan.principal)} · {loan.term_months || loan.term_instalments?.length || '—'} months · {loan.monthly_interest_rate ?? loan.interest_rate}% monthly</span></span>
+                      <span className="text-xs text-slate-600 sm:text-right">{days < 0 ? `Matured ${Math.abs(days)} days ago` : days === 0 ? 'Matures today' : `Matures in ${days} days`}<span className="block text-[11px] text-slate-400">{request ? request.status.replaceAll('_',' ') : 'No rollover proposal yet'}</span></span>
+                    </button>
+                  })}
+                </div>)}
+              </div>}
+            {rolloverDashboardRequests.some(request => ['awaiting_borrower_consent','borrower_accepted'].includes(request.status)) && <div className="px-4 pb-4 text-[11px] text-slate-500">Consent links and final approval controls are available inside each loan's details. Expired or declined proposals remain in the loan's history.</div>}
+          </section>
+        })()}
 
         {approvedApps.length > 0 && (
           <section className="bg-white rounded-xl border border-emerald-200 shadow-sm overflow-hidden mb-6">
