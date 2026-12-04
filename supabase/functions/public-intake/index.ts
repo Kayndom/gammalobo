@@ -119,7 +119,7 @@ Deno.serve(async (req) => {
     if (action === "application.load") {
       const [{ data: app, error }, settings] = await Promise.all([
         db.from("applications").select(
-          "id,status,custom_interest_rate,custom_duration_days,loan_amount_requested,loan_structure,multi_term_months",
+          "id,status,custom_interest_rate,custom_duration_days,loan_amount_requested,loan_structure,multi_term_months,penalty_method,penalty_rate,penalty_fixed_fee,penalty_grace_days,penalty_cap_per_instalment",
         ).eq("loanee_token", token).maybeSingle(),
         getSettings(),
       ]);
