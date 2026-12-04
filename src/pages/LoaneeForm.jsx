@@ -154,6 +154,7 @@ export default function LoaneeForm() {
   const displayRate = applicationData?.custom_interest_rate ?? settings?.standard_interest_rate ?? 18
   const money = value => `₦${Number(value || 0).toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
   const displayDuration = applicationData?.custom_duration_days ?? settings?.loan_duration_days ?? 30
+  const penaltyRate = settings?.penalty_interest_rate ?? 20
 
   if (submitted) return (
     <div className="min-h-screen bg-gray-100 flex items-center justify-center p-4">
