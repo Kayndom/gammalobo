@@ -93,7 +93,21 @@ export default function GuarantorForm() {
   const monthlyInterest = loanPrincipal * Number(displayRate) / 100
   const totalInterest = isMultiTerm ? monthlyInterest * multiMonths : loanPrincipal * Number(displayRate) / 100
   const totalRepayment = loanPrincipal + totalInterest
-  const penaltyRate = settings?.penalty_interest_rate ?? 20
+  const penaltyMethod = applicationData?.penalty_method || 'none'
+  const penaltyRate = Number(applicationData?.penalty_rate || 0)
+  const penaltyFee = Number(applicationData?.penalty_fixed_fee || 0)
+  const graceDays = Number(applicationData?.penalty_grace_days || 0)
+  const penaltyCap = applicationData?.penalty_cap_per_instalment
+  const monthlyPrincipal = multiMonths > 0 ? loanPrincipal / multiMonths : 0
+  const monthlyInstalment = monthlyPrincipal + monthlyInterest
+  const money = value => `₦${Number(value || 0).toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+  const penaltyDescription = {
+    daily_percentage: `${penaltyRate}% per day on the unpaid part of each overdue instalment`,
+    fixed_daily_fee: `${money(penaltyFee)} per day for each overdue instalment`,
+    one_time_percentage: `${penaltyRate}% of the unpaid instalment, charged once`,
+    one_time_fixed_fee: `${money(penaltyFee)} once for each overdue instalment`,
+    end_of_instalment_percentage: `${penaltyRate}% of the unpaid balance when the next instalment is assessed`,
+  }
 
   if (loading) return (
     <div className="min-h-screen bg-gray-100 flex items-center justify-center">
@@ -170,8 +184,12 @@ export default function GuarantorForm() {
           <div className="bg-gray-50 rounded-lg p-4 text-xs text-gray-600 space-y-2">
             <p className="font-semibold text-gray-700">Guarantor Agreement</p>
             <p>By clicking "I Consent", you confirm that you are aware of this new loan and agree to continue as guarantor.</p>
-            <p>In the event of default, a penalty of <strong>{penaltyRate}%</strong> interest applies for a new <strong>{settings?.loan_duration_days ?? 30}-day</strong> term while legal action is pursued.</p>
-            <p>Repayable to: <strong>{settings?.repayment_account_name}</strong> · {settings?.repayment_bank} · {settings?.repayment_account_no}</p>
+            {isMultiTerm ? <>
+              <p>This is a <strong>{multiMonths}-month loan</strong> of <strong>{money(loanPrincipal)}</strong>, repaid monthly. Interest is <strong>{displayRate}% per month</strong> on the original principal. Each monthly instalment is approximately <strong>{money(monthlyInstalment)}</strong>; total repayment is <strong>{money(totalRepayment)}</strong>.</p>
+              <p>Each earlier unpaid instalment must be cleared before the next instalment is treated as settled. {penaltyMethod !== 'none' ? <>Late payment attracts <strong>{penaltyDescription[penaltyMethod]}</strong> after a grace period of <strong>{graceDays} day(s)</strong>. {penaltyCap !== null && penaltyCap !== undefined && penaltyCap !== '' ? <>The penalty is capped at <strong>{money(penaltyCap)}</strong> per instalment.</> : null}</> : 'No late-payment penalty is configured for this loan.'}</p>
+              <p>At rollover, unpaid principal, unpaid interest and any accrued penalty form the principal of the proposed new loan. A rollover requires a separate proposal and your consent.</p>
+            </> : <p>This is a <strong>{money(loanPrincipal)}</strong> single-term loan at <strong>{displayRate}% interest</strong> for <strong>{displayDuration} days</strong>. Total expected repayment is <strong>{money(totalRepayment)}</strong>.</p>}
+            <p>By clicking “I Consent”, you confirm that you understand these loan terms and agree to act as guarantor.</p>
           </div>
 
           {error && <p className="text-red-500 text-sm">{error}</p>}
@@ -243,9 +261,12 @@ export default function GuarantorForm() {
             <div className="bg-gray-50 rounded-lg p-4 text-xs text-gray-600 space-y-2">
               <p className="font-semibold text-gray-700">Guarantor Agreement</p>
               <p>By submitting this form, you confirm that you are aware of the loan application and agree to stand as guarantor.</p>
-              <p>Loan structure: <strong>{isMultiTerm ? `Multi-Term (${multiMonths} months)` : 'Single-Term'}</strong>. Interest: <strong>{displayRate}% {isMultiTerm ? 'per month on the original principal' : 'for the term'}</strong>. Total expected repayment: <strong>₦{totalRepayment.toLocaleString('en-NG', { maximumFractionDigits: 2 })}</strong>.</p>
-              <p>In the event of default, a penalty of <strong>{penaltyRate}%</strong> interest applies for a new <strong>{settings?.loan_duration_days ?? 30}-day</strong> term while legal action is pursued.</p>
-              <p>Repayable to: <strong>{settings?.repayment_account_name}</strong> · {settings?.repayment_bank} · {settings?.repayment_account_no}</p>
+              {isMultiTerm ? <>
+                <p>This is a <strong>{multiMonths}-month loan</strong> of <strong>{money(loanPrincipal)}</strong>, repaid in monthly instalments. Interest is <strong>{displayRate}% per month</strong> on the original principal. Each instalment is approximately <strong>{money(monthlyInstalment)}</strong>; total repayment is <strong>{money(totalRepayment)}</strong>.</p>
+                <p>Earlier unpaid instalments must be cleared before the next instalment is treated as settled. {penaltyMethod !== 'none' ? <>Late payment attracts <strong>{penaltyDescription[penaltyMethod]}</strong> after <strong>{graceDays} grace day(s)</strong>. {penaltyCap !== null && penaltyCap !== undefined && penaltyCap !== '' ? <>Maximum penalty: <strong>{money(penaltyCap)}</strong> per instalment.</> : null}</> : 'No late-payment penalty is configured.'}</p>
+                <p>At rollover, unpaid principal, unpaid interest and any accrued penalty form the principal of a proposed new loan. Rollover requires a separate proposal and your consent.</p>
+              </> : <p>This is a <strong>{money(loanPrincipal)}</strong> single-term loan at <strong>{displayRate}% interest</strong> for <strong>{displayDuration} days</strong>. Total expected repayment is <strong>{money(totalRepayment)}</strong>.</p>}
+              <p>By submitting, you confirm that you understand these terms and agree to act as guarantor.</p>
             </div>
           </div>
 
