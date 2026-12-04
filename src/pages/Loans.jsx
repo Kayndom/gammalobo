@@ -161,7 +161,7 @@ export default function Loans() {
       const loanedAppIds = allLoans?.map(l => l.application_id) || []
       const { data: apps } = await supabase
         .from('applications')
-        .select('*, applicants(*)')
+        .select('*, applicants(*), guarantors(*)')
         .eq('status', 'approved')
       const unloanedApps = apps?.filter(a => !loanedAppIds.includes(a.id)) || []
       setApprovedApps(unloanedApps)
@@ -914,6 +914,44 @@ export default function Loans() {
           <p className="text-xs text-slate-600 mt-1">Review the applicant's requested Single-Term or Multi-Term duration under Applications. Disbursement uses those saved terms.</p>
         </div>
 
+        {approvedApps.length > 0 && (
+          <section className="bg-white rounded-xl border border-emerald-200 shadow-sm overflow-hidden mb-6">
+            <div className="p-4 sm:p-5 border-b border-emerald-100 bg-emerald-50/60">
+              <div className="flex items-center justify-between gap-3">
+                <div><h2 className="text-sm font-bold text-slate-800">Approved · Awaiting Disbursement</h2><p className="text-xs text-slate-600 mt-1">Review the approved loan and disburse only when funds are ready to be released.</p></div>
+                <span className="rounded-full bg-emerald-100 text-emerald-800 px-2.5 py-1 text-xs font-bold">{approvedApps.length}</span>
+              </div>
+            </div>
+            <div className="divide-y divide-slate-100">
+              {approvedApps.map(app => {
+                const principal = Number(app.loan_amount_requested || 0)
+                const rate = Number(app.custom_interest_rate ?? appSettings?.standard_interest_rate ?? 18)
+                const months = Number(app.multi_term_months || 1)
+                const multi = app.loan_structure === 'multi_term'
+                const monthlyPrincipal = multi ? principal / months : principal
+                const monthlyInterest = principal * rate / 100
+                const totalInterest = multi ? monthlyInterest * months : monthlyInterest
+                const totalRepayment = principal + totalInterest
+                const money = value => `₦${Number(value || 0).toLocaleString('en-NG', { maximumFractionDigits: 2 })}`
+                return <div key={app.id} className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="min-w-0 space-y-1">
+                    <p className="font-bold text-slate-800">{app.applicants?.full_name || 'Applicant'}</p>
+                    <p className="text-xs text-slate-500">{app.applicants?.phone || 'No phone'} · {multi ? `Multi-term · ${months} months` : `Single-term · ${app.custom_duration_days || appSettings?.loan_duration_days || 30} days`}</p>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600 pt-1"><span>Principal: <strong>{money(principal)}</strong></span><span>Interest: <strong>{rate}% {multi ? 'monthly' : 'for the term'}</strong></span>{multi && <span>Monthly instalment: <strong>{money(monthlyPrincipal + monthlyInterest)}</strong></span>}<span>Total repayment: <strong>{money(totalRepayment)}</strong></span></div>
+                    <p className="text-[11px] text-slate-400">Approved {new Date(app.reviewed_at || app.created_at).toLocaleDateString('en-NG', { day:'numeric', month:'short', year:'numeric' })} · Awaiting disbursement</p>
+                  </div>
+                  <button type="button" disabled={disbursing === app.id} onClick={() => {
+                    const summary = multi
+                      ? `Disburse ${money(principal)} to ${app.applicants?.full_name}?\n\n${months} monthly instalments\nMonthly interest: ${rate}%\nMonthly instalment: ${money(monthlyPrincipal + monthlyInterest)}\nTotal repayment: ${money(totalRepayment)}\n\nConfirm only if you are releasing the funds now.`
+                      : `Disburse ${money(principal)} to ${app.applicants?.full_name}?\n\nInterest: ${rate}%\nTotal repayment: ${money(totalRepayment)}\n\nConfirm only if you are releasing the funds now.`
+                    if (window.confirm(summary)) createLoanFromApplication(app)
+                  }} className="shrink-0 rounded-lg bg-slate-900 text-white px-4 py-2.5 text-xs font-bold hover:bg-slate-700 disabled:opacity-50">{disbursing === app.id ? 'Disbursing…' : 'Disburse Loan'}</button>
+                </div>
+              })}
+            </div>
+          </section>
+        )}
+        {message && !selectedLoan && <div className="mb-4 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 px-4 py-3 text-sm">{message}</div>}
         <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] gap-5 lg:gap-6">
 
           <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
