@@ -486,7 +486,10 @@ export default function Loans() {
   function getWhatsAppRolloverLink(loan, settings) {
     const rawPhone = loan.guarantors?.phone || ''
     const phone = rawPhone.startsWith('0') ? '234' + rawPhone.slice(1) : rawPhone
-    const message = `Hello ${loan.guarantors?.full_name}, this is to notify you that the loan for ${loan.applicants?.full_name} on ${settings?.business_name || 'Regnum Ventures'} has been rolled over due to non-payment. A new loan term of ${settings?.loan_duration_days || 30} days has started at ${settings?.penalty_interest_rate || 20}% interest. Outstanding amount: ₦${Number(loan.outstanding_balance).toLocaleString()}. You remain the guarantor for this loan.`
+    const isMultiTerm = loan.loan_type === 'multi_term'
+    const message = isMultiTerm
+      ? `Hello ${loan.guarantors?.full_name}, the multi-term loan for ${loan.applicants?.full_name} on ${settings?.business_name || 'Regnum Ventures'} has been rolled over following the agreed process. The new loan carries monthly instalments. Outstanding amount: ₦${Number(loan.outstanding_balance).toLocaleString()}. You remain the guarantor under the new agreed terms.`
+      : `Hello ${loan.guarantors?.full_name}, this is to notify you that the loan for ${loan.applicants?.full_name} on ${settings?.business_name || 'Regnum Ventures'} has been rolled over. A new loan term of ${settings?.loan_duration_days || 30} days has started at ${settings?.penalty_interest_rate || 20}% interest. Outstanding amount: ₦${Number(loan.outstanding_balance).toLocaleString()}. You remain the guarantor for this loan.`
     return `https://wa.me/${phone}?text=${encodeURIComponent(message)}`
   }
 
